@@ -48,6 +48,17 @@ function renderGpsBar() {
   el.innerHTML = i >= 0 && i !== r.cur ? `<div class="gpsbar"><span>You're on <b>hole ${r.holes[i].n}</b></span><button class="btn pri" data-a="gohole" data-i="${i}">Go</button><button class="x" data-a="nogo" data-i="${i}" aria-label="Stay on this hole">×</button></div>` : '';
 }
 
+// Keep the screen on while playing (Android Chrome supports this); re-acquired when the app comes back to the front.
+let wakeLock = null, wantAwake = false;
+async function keepAwake(on) {
+  wantAwake = on && S.settings.awake !== false;
+  try {
+    if (wantAwake && !wakeLock && 'wakeLock' in navigator && document.visibilityState === 'visible') { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    else if (!wantAwake && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) { wakeLock = null; }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wantAwake) keepAwake(true); });
+
 function holeSVG(ch, me) {
   const g = ch.geom, o = g[0], k = Math.cos(o[0] * RAD);
   const xy = p => [(p[1] - o[1]) * k * 111320, (p[0] - o[0]) * 110540];
@@ -89,7 +100,7 @@ function showDist(ch, fix, err) {
 /* ---------- router ---------- */
 const go = h => { if (location.hash === '#' + h) route(); else location.hash = h; };
 function route() {
-  stopWatch();
+  stopWatch(); keepAwake(false);
   const h = location.hash.slice(1) || 'home';
   const i = h.indexOf('-'), v = i < 0 ? h : h.slice(0, i), arg = i < 0 ? '' : decodeURIComponent(h.slice(i + 1));
   topinfo.textContent = S.round && v !== 'home' ? S.round.courseName : '';
@@ -122,7 +133,8 @@ const views = {
 <li><button class="item" data-a="players"><span class="grow"><b>Players &amp; handicaps</b><span class="mute small">${S.roster.length} player${S.roster.length === 1 ? '' : 's'}</span></span><span aria-hidden="true">›</span></button></li>
 <li><button class="item" data-a="syncpage"><span class="grow"><b>Shared history (Google Sheet)</b><span class="mute small">${esc(sy)}${S.outbox.length ? ` · ${S.outbox.length} waiting to upload` : ''}</span></span><span aria-hidden="true">›</span></button></li></ul>
 <section class="panel"><h3>Settings</h3>
-<label class="f">Distances</label><div class="seg"><button data-a="units" data-v="yd" aria-pressed="${S.settings.units === 'yd'}">Yards</button><button data-a="units" data-v="m" aria-pressed="${S.settings.units === 'm'}">Metres</button></div></section>
+<label class="f">Distances</label><div class="seg" style="margin-bottom:12px"><button data-a="units" data-v="yd" aria-pressed="${S.settings.units === 'yd'}">Yards</button><button data-a="units" data-v="m" aria-pressed="${S.settings.units === 'm'}">Metres</button></div>
+<label class="f">Keep the screen on during a round</label><div class="seg"><button data-a="awake" data-v="1" aria-pressed="${S.settings.awake !== false}">On</button><button data-a="awake" data-v="0" aria-pressed="${S.settings.awake === false}">Off</button></div></section>
 ${installEvt ? '<button class="btn dark big" data-a="install" style="margin-bottom:12px">Install app on this phone</button>' : ''}
 <p class="foot">${standalone() ? 'Your rounds are saved on this phone.' : 'Add this app to your home screen: in Chrome tap ⋮ → Add to home screen → Install; in Samsung Internet tap ≡ → Add page to → Home screen; on iPhone use Safari → Share → Add to Home Screen. Your rounds are saved on this phone.'}</p></div>`;
     app.innerHTML = h;
@@ -154,14 +166,14 @@ ${installEvt ? '<button class="btn dark big" data-a="install" style="margin-bott
 <section class="panel">
 ${spans.length > 1 ? `<label class="f">Holes</label><div class="seg" style="margin-bottom:14px">${spans.map(o => `<button data-a="span" data-v="${o.v}" aria-pressed="${o.v === su.span}">${o.l}</button>`).join('')}</div>` : ''}
 ${c.tees.length > 1 ? `<label class="f">Tees</label><div class="seg" style="margin-bottom:14px">${c.tees.map(t => `<button data-a="tee" data-v="${esc(t)}" aria-pressed="${t === su.tee}">${esc(teeName(t))}</button>`).join('')}</div>` : ''}
-<label class="f">Players · handicap is optional (for net and Stableford)</label>
-<div id="plist">${su.players.map((p, i) => `<div class="prow"><input type="text" data-pf="name" data-i="${i}" value="${esc(p.name)}" placeholder="Name" aria-label="Player ${i + 1} name" autocomplete="off"><input type="text" inputmode="decimal" data-pf="hcp" data-i="${i}" value="${esc(p.hcp)}" placeholder="Hcp" aria-label="Player ${i + 1} handicap"><button class="x" data-a="delp" data-i="${i}" aria-label="Remove player" ${su.players.length < 2 ? 'disabled' : ''}>×</button></div>`).join('')}</div>
-${su.players.length < 6 ? '<button class="btn ghost" data-a="addp">+ Add player</button>' : ''}
-${rosterChips(su)}${hcpHint(su)}
+${rosterChips(su)}
+${playerRows(su.players, 'pf')}
+${su.players.length < 6 ? '<button class="btn ghost" data-a="addp">+ New player</button>' : ''}
+${strokesTools(su.players)}${hcpHint(su)}${rosterList()}
 </section>
 ${statsPanel(su)}
 ${su.players.length > 1 ? skinsPanel(su.skins) : ''}
-<div class="row"><button class="btn" data-a="edit">Edit scorecard</button><button class="btn pri" data-a="begin">Start round</button></div>${OSM}</div>`;
+${OSM}<div class="actbar"><button class="btn" data-a="edit">Edit scorecard</button><button class="btn pri" data-a="begin">Start round</button></div></div>`;
   },
 
   hole() {
@@ -181,12 +193,12 @@ ${r.stats ? statRow(r, pi, i, pv) : ''}${skr}</div>`;
     app.innerHTML = `<div class="holev" id="hv">
 <div class="hh"><div class="num"><small>HOLE</small>${h.n}</div><div class="facts"><span><small>Par</small>${h.par}</span>${h.len ? `<span><small>${unit() === 'm' ? 'Metres' : 'Yards'}</small>${conv(h.len)}</span>` : ''}<span><small>Hcp</small>${h.hcp ?? '–'}</span></div><button class="icon" data-a="edit">Edit</button></div>
 <div id="gpsbar"></div>
-${hasMap ? `<div class="map" id="map">${holeSVG(ch, lastFix)}<div class="dist" id="dist"><small>Waiting for GPS…</small></div></div>` : `<div class="nomap mute">No map of this hole yet, so no GPS yardage. Scoring works as normal.</div>`}
+${hasMap ? `<div class="map ${r.players.length > 2 ? 'compact' : ''}" id="map">${holeSVG(ch, lastFix)}<div class="dist" id="dist"><small>Waiting for GPS…</small></div></div>` : `<div class="nomap mute">No map of this hole yet, so no GPS yardage. Scoring works as normal.</div>`}
 ${SK ? `<div class="skbar">${skinStatus(r, SK, i)}</div>` : ''}
 ${rows}
-<div class="strip" aria-label="Jump to hole">${r.holes.map((x, k) => `<button data-a="jump" data-i="${k}" class="${r.s.every(s => s[k] != null) ? 'done' : ''} ${k === i ? 'cur' : ''}" aria-label="Hole ${x.n}">${x.n}</button>`).join('')}</div>
+<div class="strip" aria-label="Jump to hole">${r.holes.map((x, k) => { const w = SK && SK.hole[k].st === 'won' ? r.players[SK.hole[k].p] : null; return `<button data-a="jump" data-i="${k}" class="${r.s.every(s => s[k] != null) ? 'done' : ''} ${k === i ? 'cur' : ''} ${w ? 'skwin s' + colorSlot(pkey(w.name)) : ''}" aria-label="Hole ${x.n}${w ? ', skin to ' + esc(w.name) : ''}">${x.n}</button>`; }).join('')}</div>
 <nav class="holenav"><button class="btn" data-a="prev" ${i === 0 ? 'disabled' : ''}>‹ ${i ? 'Hole ' + r.holes[i - 1].n : 'Prev'}</button><button class="btn" data-a="card">Card</button><button class="btn ${r.s.every(s => s[i] != null) ? 'pri' : 'dark'}" data-a="next">${last ? 'Finish' : 'Hole ' + r.holes[i + 1].n + ' ›'}</button></nav></div>`;
-    stopWatch();
+    stopWatch(); keepAwake(true);
     if (courseHasMap(r)) {
       if (hasMap && lastFix) showDist(ch, lastFix);
       startWatch((fix, err) => { if (hasMap) showDist(ch, fix, err); if (fix && S.round === r) gpsHole(r, fix); });
@@ -208,23 +220,36 @@ ${rows}
     if (r.holes.some(x => x.len)) t += row(unit() === 'm' ? 'Metres' : 'Yards', i => `<td>${r.holes[i].len ? conv(r.holes[i].len) : ''}</td>`, sumLen, 'meta');
     t += row('Hcp', i => `<td>${r.holes[i].hcp ?? ''}</td>`, () => '', 'meta');
     t += row('Par', i => `<td>${r.holes[i].par}</td>`, sumPar);
+    const SKc = skinsOn(r) ? skinsCalc(r) : null;
     r.players.forEach((p, pi) => {
-      t += row(esc(p.name), i => { const v = r.s[pi][i]; return `<td class="sc ${v != null ? scoreCls(v - r.holes[i].par) : ''} ${past ? '' : 'go'}" ${past ? '' : `data-a="jump" data-i="${i}"`}><span>${v ?? ''}</span></td>`; },
+      const rc = recv(r, pi), slot = colorSlot(pkey(p.name));
+      t += row(`<span class="sw s${slot}"></span>${esc(p.name)}`, i => { const v = r.s[pi][i], won = SKc && SKc.hole[i].st === 'won' && SKc.hole[i].p === pi;
+        return `<td class="sc ${v != null ? scoreCls(v - r.holes[i].par) : ''} ${won ? 'skw s' + slot : ''} ${past ? '' : 'go'}" ${past ? '' : `data-a="jump" data-i="${i}"`}${won ? ` title="${esc(p.name)} won ${sk(SKc.hole[i].worth)}"` : ''}><span>${v ?? ''}</span>${rc[i] > 0 ? `<i class="hd">${'•'.repeat(Math.min(rc[i], 3))}</i>` : ''}</td>`; },
         (a, b) => { const x = totals(r, pi, a, b); return x.thru ? x.g : ''; });
     });
+    if (SKc) t += row('Skin', i => { const h = SKc.hole[i];
+      if (h.st === 'won') { const p = r.players[h.p]; return `<td class="skc"><b class="ini s${colorSlot(pkey(p.name))}">${esc(initials(p.name, r.players))}${h.worth > 1 ? '<small>×' + h.worth + '</small>' : ''}</b></td>`; }
+      return `<td class="skc mute">${h.st === 'tie' ? (r.skins.carry ? '→' : '–') : ''}</td>`; }, () => '', 'skrowc');
     t += '</tbody></table>';
     const sums = r.players.map((p, pi) => {
       const x = totals(r, pi);
       return `<div class="panel"><b>${esc(p.name)}</b><div class="big">${x.thru ? x.g : '–'}</div><span class="mute">${x.thru ? toPar(x.toPar) + (x.thru < n ? ` thru ${x.thru}` : '') : 'No scores'}</span>
-${hasHcp(p) && x.thru ? `<div class="kv"><span>Net</span><b>${x.net} (${toPar(x.netToPar)})</b></div><div class="kv"><span>Stableford</span><b>${x.pts} pts</b></div>` : ''}
+${hasNet(p) && x.thru ? `<div class="kv"><span>Net${hasStrokes(p) ? ' (' + esc(p.strokes) + ' strokes)' : ''}</span><b>${x.net} (${toPar(x.netToPar)})</b></div><div class="kv"><span>Stableford</span><b>${x.pts} pts</b></div>` : ''}
 ${r.stats ? (st => `<div class="kv"><span>Putts</span><b>${st.pHoles ? st.putts : '–'}</b></div><div class="kv"><span>Fairways</span><b>${st.firN ? st.fir + '/' + st.firN : '–'}</b></div><div class="kv"><span>Greens</span><b>${st.girN ? st.gir + '/' + st.girN : '–'}</b></div>`)(statTotals(r, pi)) : ''}${(d => d != null ? `<div class="kv"><span>Differential</span><b>${d.toFixed(1)}</b></div>` : '')(differential(r, pi))}</div>`;
     }).join('');
     app.innerHTML = `<div class="wrap"><p class="mute small">${esc(fmtDate(r.date))}${r.tee && r.tee !== 'default' ? ' · ' + esc(teeName(r.tee)) + ' tees' : ''}</p><h1>${esc(r.courseName)}</h1>
-<div class="sum">${sums}</div><div class="scroll">${t}</div>${skinsOn(r) ? skinsCard(r, past) : ''}
-${past ? `<div class="row"><button class="btn dark" data-a="share" data-id="${esc(r.id)}">Share scores</button><button class="btn danger" data-a="delround" data-id="${esc(r.id)}">Delete round</button></div>`
-      : `<div class="row"><button class="btn" data-a="resume">Back to hole ${r.holes[r.cur].n}</button><button class="btn dark" data-a="share">Share scores</button></div><div style="height:10px"></div><button class="btn pri big" data-a="finish">Finish &amp; save round</button>`}</div>`;
+<div class="sum">${sums}</div><div class="scroll">${t}</div>
+<p class="mute small legendline">${skinsOn(r) ? 'Shaded score = won the skin on that hole (in that player\'s colour); → = tied, skin carried. ' : ''}${r.players.some(hasNet) ? '• = handicap stroke on that hole. ' : ''}Circle = birdie or better, square = bogey or worse.</p>${skinsOn(r) ? skinsCard(r, past) : ''}
+${past ? `<div class="row"><button class="btn dark" data-a="share" data-id="${esc(r.id)}">Share scores</button><button class="btn" data-a="reopen" data-id="${esc(r.id)}">Edit scores</button><button class="btn danger" data-a="delround" data-id="${esc(r.id)}">Delete round</button></div>`
+      : `<div class="row"><button class="btn" data-a="resume">Back to hole ${r.holes[r.cur].n}</button><button class="btn" data-a="strokes">Handicaps &amp; strokes</button><button class="btn dark" data-a="share">Share scores</button></div><div style="height:10px"></div><button class="btn pri big" data-a="finish">Finish &amp; save round</button>`}</div>`;
   },
 
+  strokes() {
+    const r = S.round; if (!r) return go('home');
+    app.innerHTML = `<div class="wrap"><h1>Handicaps &amp; strokes</h1><p class="mute">Changes apply to this round straight away: net, Stableford and skins are recalculated.</p>
+<section class="panel">${playerRows(r.players, 'rf')}${strokesTools(r.players)}</section>
+<button class="btn pri big" data-a="resume">Back to hole ${r.holes[r.cur].n}</button></div>`;
+  },
   edit() {
     const cid = S.round ? S.round.courseId : S.setup && S.setup.courseId, c = S.courses[cid];
     if (!c) return go('home');
@@ -250,7 +275,7 @@ function skinsCard(r, past) {
 <div class="kv"><span>Won on holes</span><b>${SK.won[pi]}</b></div><div class="kv"><span>Bonus</span><b>${SK.bonus[pi]}</b></div>${SK.money ? `<div class="kv"><span>Settle</span><b>${money(SK.money[pi])}</b></div>` : ''}</div>`).join('');
   const rows = r.holes.map((h, i) => { const hs = SK.hole[i];
     const note = hs.st === 'tie' ? ` <small class="mute">${k.carry ? 'carry' : 'tie'}</small>` : '';
-    return `<tr><td${past ? '' : ` class="go" data-a="jump" data-i="${i}"`}>${h.n}${note}</td>${r.players.map((_, pi) => `<td class="${hs.st === 'won' && hs.p === pi ? 'skw' : ''}">${SK.cell[pi][i] || ''}</td>`).join('')}</tr>`; }).join('');
+    return `<tr><td${past ? '' : ` class="go" data-a="jump" data-i="${i}"`}>${h.n}${note}</td>${r.players.map((_, pi) => `<td class="${hs.st === 'won' && hs.p === pi ? 'skw s' + colorSlot(pkey(r.players[pi].name)) : ''}">${SK.cell[pi][i] || ''}</td>`).join('')}</tr>`; }).join('');
   const tags = r.players.map((p, pi) => SK.tags[pi].length ? `<li><b>${esc(p.name)}:</b> ${SK.tags[pi].map(x => `${esc(x.t)}${x.x > 1 ? ' ×' + x.x : ''} (${x.n})`).join(', ')}</li>` : '').join('');
   return `<h2 style="margin-top:8px">Skins</h2><p class="mute small">${k.net ? 'Net' : 'Gross'} scores · ties ${k.carry ? 'carry over' : 'are dropped'}${k.birdie ? ' · birdie bonus on' : ''}${SK.money ? ` · $${esc(String(k.value).replace(/[^0-9.]/g, ''))} a skin` : ''}</p>
 <div class="sum">${panels}</div>
@@ -265,6 +290,12 @@ function statRow(r, pi, i, pv) {
 <div class="fwy"><span class="mute">Putts</span><div class="step"><button data-a="pdec" data-p="${pi}" aria-label="Fewer putts">−</button><button class="val ${pv == null ? 'unset' : ''}" data-a="pset" data-p="${pi}" aria-label="Putts">${pv ?? 2}</button><button data-a="pinc" data-p="${pi}" aria-label="More putts">+</button></div></div>
 ${x.gir != null ? `<span class="girb ${x.gir ? 'yes' : ''}">${x.gir ? 'Green in reg.' : 'No GIR'}</span>` : ''}</div>`;
 }
+// Shortest initials that tell this round's players apart: "D", or "Da"/"Do" if two names share a letter.
+function initials(name, ps) {
+  const n = name.trim();
+  for (let k = 1; k <= 3; k++) { const a = n.slice(0, k).toUpperCase(); if (ps.filter(p => p.name.trim().slice(0, k).toUpperCase() === a).length === 1) return n.slice(0, k); }
+  return n.slice(0, 3);
+}
 function skinStatus(r, SK, i) {
   const hs = SK.hole[i], c = hs.carried ? ` (${hs.carried} carried over)` : '';
   if (hs.st === 'won') return `<b>${esc(r.players[hs.p].name)}</b> wins ${sk(hs.worth)}${c}`;
@@ -276,10 +307,22 @@ function statsPanel(su) {
   return `<section class="panel"><h3>Extra stats</h3><p class="mute small" style="margin-top:0">Putts and fairways for everyone. Greens in regulation are worked out from score and putts. Hidden unless turned on.</p>
 <div class="seg"><button data-a="stset" data-v="1" aria-pressed="${!!su.stats}">Track stats</button><button data-a="stset" data-v="0" aria-pressed="${!su.stats}">Scores only</button></div></section>`;
 }
+// "Who's playing?" chips: regulars, most frequent first. Tap to add or remove.
 function rosterChips(su) {
-  const inR = new Set(su.players.map(p => pkey(p.name))), more = S.roster.filter(p => !inR.has(p.key));
-  return more.length && su.players.length < 6 ? `<div class="seg" style="margin-top:10px">${more.slice(0, 10).map(p => `<button data-a="rosteradd" data-k="${esc(p.key)}">+ ${esc(p.name)}</button>`).join('')}</div>` : '';
+  const inR = new Set(su.players.map(p => pkey(p.name))), regs = regulars().slice(0, 12);
+  return regs.length ? `<label class="f">Who's playing? Tap to add or remove</label><div class="seg chips" style="margin-bottom:14px">${regs.map(p => `<button data-a="rostertog" data-k="${esc(p.key)}" aria-pressed="${inR.has(p.key)}"><span class="sw s${colorSlot(p.key)}"></span>${esc(p.name)}</button>`).join('')}</div>` : '';
 }
+// Name / handicap / strokes rows (setup uses data-pf, the in-round strokes page uses data-rf).
+function playerRows(ps, f) {
+  return `<div class="prow head"><span class="f">Player</span><span class="f">Hcp</span><span class="f">Strokes</span><span></span></div>
+<div id="plist">${ps.map((p, i) => `<div class="prow"><input type="text" data-${f}="name" data-i="${i}" value="${esc(p.name)}" placeholder="Name" aria-label="Player ${i + 1} name" autocomplete="off" list="rlist" ${f === 'rf' ? 'readonly' : ''}><input type="text" inputmode="decimal" data-${f}="hcp" data-i="${i}" value="${esc(p.hcp)}" placeholder="–" aria-label="${esc(p.name || 'Player ' + (i + 1))} handicap"><input type="text" inputmode="numeric" data-${f}="strokes" data-i="${i}" value="${esc(p.strokes ?? '')}" placeholder="–" aria-label="${esc(p.name || 'Player ' + (i + 1))} strokes"><button class="x" data-a="${f === 'rf' ? 'noop' : 'delp'}" data-i="${i}" aria-label="Remove player" ${ps.length < 2 || f === 'rf' ? 'disabled' : ''}>×</button></div>`).join('')}</div>`;
+}
+function strokesTools(ps) {
+  const withH = ps.filter(hasHcp).length, any = ps.some(hasStrokes);
+  return `<p class="mute small" style="margin:8px 0 6px">Hcp is the course handicap. <b>Strokes</b> overrides it for net and skins: enter how many shots a player gets and they go on the hardest holes by hole handicap. Leave blank to use Hcp.</p>
+<div class="row">${withH > 1 ? '<button class="btn ghost" data-a="lowman">Strokes off the low man</button>' : ''}${any ? '<button class="btn ghost" data-a="clearstrokes">Clear strokes</button>' : ''}</div>`;
+}
+const lowMan = ps => { const hs = ps.filter(hasHcp).map(p => Math.round(parseFloat(p.hcp))), lo = Math.min(...hs); ps.forEach(p => { p.strokes = hasHcp(p) ? String(Math.round(parseFloat(p.hcp)) - lo) : ''; }); };
 // Fill each player's handicap box from their index (official, else calculated) for this course and tee.
 function prefill(su) {
   const c = S.courses[su.courseId];
@@ -293,14 +336,17 @@ function hcpHint(su) {
   const xs = su.players.filter(p => p.ix && p.auto).map(p => `${esc(p.name)} ${p.ix.v.toFixed(1)}${p.ix.src === 'official' ? ' (official)' : ''} → ${esc(p.hcp)}`);
   return xs.length ? `<p class="mute small" style="margin:10px 0 0">Handicaps filled in from each player's index for this course: ${xs.join(' · ')}. Change any box to override.</p>` : '';
 }
+const skinSummary = k => [k.net ? 'Net scores' : 'Gross scores', k.carry ? 'carry-overs' : 'no carry-overs', k.birdie ? 'birdie bonus' : 'no birdie bonus', k.value ? '$' + String(k.value).replace(/[^0-9.]/g, '') + ' a skin' : ''].filter(Boolean).join(' · ');
 function skinsPanel(k) {
   const seg = (key, a, b) => `<div class="seg" style="margin-bottom:14px"><button data-a="skset" data-k="${key}" data-v="1" aria-pressed="${!!k[key]}">${a}</button><button data-a="skset" data-k="${key}" data-v="0" aria-pressed="${!k[key]}">${b}</button></div>`;
   return `<section class="panel"><h3>Skins game</h3>${seg('on', 'Playing skins', 'No skins')}
-${k.on ? `<label class="f">Lowest score wins the hole using</label>${seg('net', 'Net scores', 'Gross scores')}
+${k.on ? `<details id="skd" ${S.skinsOpen ? 'open' : ''}><summary>${esc(skinSummary(k))} · <span class="linkish">change</span></summary>
+<label class="f">Lowest score wins the hole using</label>${seg('net', 'Net scores', 'Gross scores')}
 <label class="f">When players tie a hole</label>${seg('carry', 'Skin carries over', 'Skin is dropped')}
 <label class="f">Birdie bonus (+1 skin for a birdie, +2 for an eagle)</label>${seg('birdie', 'On', 'Off')}
 <label class="f" for="skt">Extra skins you can add on any hole (comma separated)</label><input type="text" id="skt" data-sk="types" value="${esc(k.types)}" style="margin-bottom:14px">
-<label class="f" for="skv">Value of a skin, optional (each other player pays the winner)</label><input type="text" inputmode="decimal" id="skv" data-sk="value" value="${esc(k.value)}" placeholder="$ per skin">` : ''}</section>`;
+<label class="f" for="skv">Value of a skin, optional (each other player pays the winner)</label><input type="text" inputmode="decimal" id="skv" data-sk="value" value="${esc(k.value)}" placeholder="$ per skin"></details>
+${!k.net && S.setup && S.setup.players.some(hasStrokes) ? '<p class="mute small" style="margin:8px 0 0">Skins use gross scores, so strokes only affect net. Choose net scores under change to use them for skins.</p>' : ''}` : ''}</section>`;
 }
 function renderNear() {
   const el = document.getElementById('near'); if (!el) return;
@@ -376,6 +422,7 @@ function moveHole(d) {
   r.cur = n; save('round'); views.hole(); window.scrollTo(0, 0);
 }
 function bump(pi, key, fn) {
+  if (navigator.vibrate) try { navigator.vibrate(8); } catch (e) { }
   const r = S.round, i = r.cur; r[key][pi][i] = fn(r[key][pi][i], r.holes[i].par); save('round');
   const y = window.scrollY; views.hole(); window.scrollTo(0, y);
 }
@@ -383,7 +430,7 @@ function shareText(r) {
   const lines = [`${r.courseName} · ${fmtDate(r.date)}`];
   r.players.forEach((p, pi) => {
     const t = totals(r, pi); if (!t.thru) return;
-    lines.push(`${p.name}: ${t.g} (${toPar(t.toPar)})${t.thru < r.holes.length ? ` thru ${t.thru}` : ''}${hasHcp(p) ? ` · net ${t.net} · ${t.pts} pts` : ''}`);
+    lines.push(`${p.name}: ${t.g} (${toPar(t.toPar)})${t.thru < r.holes.length ? ` thru ${t.thru}` : ''}${hasNet(p) ? ` · net ${t.net} · ${t.pts} pts` : ''}`);
     lines.push('  ' + r.s[pi].map(v => v ?? '-').join(' '));
   });
   if (skinsOn(r)) {
@@ -399,7 +446,7 @@ async function finishRound() {
     S.round = null; save('round'); return go('home');
   }
   if (empty && !await ask(`${empty} hole${empty > 1 ? 's have' : ' has'} no score. Finish and save anyway?`, 'Save round')) return;
-  r.updated = Date.now(); S.rounds.unshift(r); sortRounds(); S.round = null;
+  r.updated = Date.now(); delete r.reopened; S.rounds = S.rounds.filter(x => x.id !== r.id); S.rounds.unshift(r); sortRounds(); S.round = null;
   if (!S.outbox.includes(r.id)) S.outbox.push(r.id);
   save('rounds', 'round', 'outbox');
   toast('Round saved'); go('card-' + r.id); syncNow(true);
@@ -429,6 +476,23 @@ const acts = {
   span: b => { S.setup.span = b.dataset.v; save('setup'); views.setup(); },
   tee: b => { S.setup.tee = b.dataset.v; prefill(S.setup); save('setup'); views.setup(); },
   stset: b => { S.setup.stats = b.dataset.v === '1'; save('setup'); views.setup(); },
+  rostertog: b => {
+    const su = S.setup, k = b.dataset.k, i = su.players.findIndex(p => pkey(p.name) === k);
+    if (i >= 0) { if (su.players.length < 2) return toast('A round needs at least one player'); su.players.splice(i, 1); }
+    else { if (su.players.length >= 6) return toast('Up to 6 players'); const p = S.roster.find(x => x.key === k); su.players = su.players.filter(p => p.name.trim()); su.players.push({ name: p.name, hcp: '', strokes: '', auto: true }); prefill(su); }
+    save('setup'); views.setup();
+  },
+  lowman: () => { const ps = S.round && location.hash === '#strokes' ? S.round.players : S.setup.players; lowMan(ps); if (S.round && location.hash === '#strokes') { S.round.updated = Date.now(); save('round'); views.strokes(); } else { save('setup'); views.setup(); } },
+  clearstrokes: () => { const ps = S.round && location.hash === '#strokes' ? S.round.players : S.setup.players; ps.forEach(p => { p.strokes = ''; }); if (S.round && location.hash === '#strokes') { save('round'); views.strokes(); } else { save('setup'); views.setup(); } },
+  strokes: () => go('strokes'), noop: () => {},
+  reopen(b) {
+    if (S.round) return toast('Finish the round in progress first');
+    const r = S.rounds.find(x => x.id === b.dataset.id); if (!r) return;
+    S.rounds = S.rounds.filter(x => x !== r); r.reopened = true; r.cur = 0; S.round = r;
+    ['bx', 'fw', 'p'].forEach(k => { r[k] = r[k] || r.players.map(() => r.holes.map(() => k === 'bx' ? [] : null)); });
+    save('rounds', 'round'); toast('Round reopened. Fix scores, then Finish & save.'); go('card');
+  },
+  awake: b => { S.settings.awake = b.dataset.v === '1'; save('settings'); route(); },
   rosteradd: b => { const p = S.roster.find(x => x.key === b.dataset.k); if (!p || S.setup.players.length >= 6) return; S.setup.players.push({ name: p.name, hcp: '', auto: true }); prefill(S.setup); save('setup'); views.setup(); },
   gohole: b => { S.round.cur = +b.dataset.i; GPS.offer = -1; save('round'); views.hole(); window.scrollTo(0, 0); },
   nogo: b => { GPS.dismissed = +b.dataset.i; GPS.offer = -1; renderGpsBar(); },
@@ -438,7 +502,7 @@ const acts = {
   delp: b => { S.setup.players.splice(+b.dataset.i, 1); save('setup'); views.setup(); },
   begin() {
     const su = S.setup, c = S.courses[su.courseId];
-    const players = su.players.map(p => ({ name: p.name.trim(), hcp: String(p.hcp).trim() })).filter(p => p.name);
+    const players = su.players.map(p => ({ name: p.name.trim(), hcp: String(p.hcp ?? '').trim(), strokes: String(p.strokes ?? '').trim() })).filter(p => p.name);
     if (!players.length) players.push({ name: 'Me', hcp: '' });
     const idx = spanIdx(c, su.span || spanOpts(c)[0].v);
     S.round = {
@@ -450,7 +514,7 @@ const acts = {
       skins: Object.assign({}, su.skins, { types: String(su.skins.types).split(',').map(t => t.trim()).filter(Boolean).slice(0, 8) }),
     };
     if (!S.round.skins.types.length) S.round.skins.types = ['Bonus'];
-    S.players = players; S.skinPrefs = su.skins; S.settings.stats = !!su.stats; save('skinPrefs', 'settings');
+    S.players = players.map(p => ({ name: p.name, hcp: p.hcp })); S.skinPrefs = su.skins; S.settings.stats = !!su.stats; save('skinPrefs', 'settings');
     players.forEach(p => rosterAdd(p.name)); GPS.offer = -1; GPS.dismissed = -1; c.used = Date.now(); S.setup = null;
     save('round', 'players', 'courses', 'setup'); go('hole');
   },
@@ -461,7 +525,7 @@ const acts = {
   pinc: b => bump(+b.dataset.p, 'p', v => Math.min(9, (v ?? 1) + 1)),
   pdec: b => bump(+b.dataset.p, 'p', v => v == null ? 1 : v <= 0 ? null : v - 1),
   prev: () => moveHole(-1), next: () => moveHole(1),
-  skset: b => { S.setup.skins[b.dataset.k] = b.dataset.v === '1'; save('setup'); views.setup(); },
+  skset: b => { S.setup.skins[b.dataset.k] = b.dataset.v === '1'; if (b.dataset.k !== 'on') S.skinsOpen = true; save('setup'); views.setup(); },
   async addsk(b) {
     const r = S.round, pi = +b.dataset.p, t = await choose(`Extra skin for ${r.players[pi].name} on hole ${r.holes[r.cur].n}`, r.skins.types);
     if (!t) return;
@@ -509,6 +573,7 @@ app.addEventListener('click', e => {
 app.addEventListener('input', e => {
   const t = e.target;
   if (t.dataset.pf && S.setup) { const p = S.setup.players[+t.dataset.i]; p[t.dataset.pf] = t.value; if (t.dataset.pf === 'hcp') p.auto = false; save('setup'); }
+  if (t.dataset.rf && S.round) { S.round.players[+t.dataset.i][t.dataset.rf] = t.value; S.round.updated = Date.now(); save('round'); }
   if (t.dataset.sk && S.setup) { S.setup.skins[t.dataset.sk] = t.value; save('setup'); }
 });
 app.addEventListener('submit', async e => {

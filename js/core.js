@@ -83,12 +83,20 @@ const kmOrMi = m => S.settings.units === 'm' ? (m / 1000).toFixed(1) + ' km' : (
 
 
 /* ---------- scoring ---------- */
-function recv(r, pi) {
-  const n = r.holes.length; let ch = parseFloat(r.players[pi].hcp);
+// Strokes a player gets this round: the "Strokes" box overrides the handicap (as entered, for the holes played);
+// otherwise the course handicap (halved for 9 holes). useHcp ignores the override (for handicap records).
+function strokeCount(r, pi, useHcp) {
+  const p = r.players[pi];
+  if (!useHcp && hasStrokes(p)) return Math.round(parseFloat(p.strokes));
+  if (!hasHcp(p)) return null;
+  let ch = parseFloat(p.hcp); if (r.holes.length <= 9) ch = ch / 2;
+  return Math.round(ch);
+}
+// Hand out the strokes on the hardest holes first (lowest hole handicap); plus handicaps give back on the easiest.
+function recv(r, pi, useHcp) {
+  const n = r.holes.length, ch = strokeCount(r, pi, useHcp);
   const out = Array(n).fill(0);
-  if (!isFinite(ch)) return out;
-  if (n <= 9) ch = ch / 2;
-  ch = Math.round(ch);
+  if (ch == null) return out;
   const sg = Math.sign(ch), a = Math.abs(ch), base = Math.floor(a / n), ex = a % n;
   r.holes.map((h, i) => ({ i, k: h.hcp || 100 + i })).sort((x, y) => x.k - y.k)
     .forEach((o, rank) => { const rr = sg > 0 ? rank : n - 1 - rank; out[o.i] = sg * (base + (rr < ex ? 1 : 0)); });
@@ -106,6 +114,8 @@ function totals(r, pi, from = 0, to = r.holes.length) {
   return t;
 }
 const hasHcp = p => isFinite(parseFloat(p.hcp));
+const hasStrokes = p => p.strokes != null && String(p.strokes).trim() !== '' && isFinite(parseFloat(p.strokes));
+const hasNet = p => hasHcp(p) || hasStrokes(p);
 const skinsOn = r => !!(r.skins && r.skins.on && r.players.length > 1);
 const sk = n => n + ' skin' + (n === 1 ? '' : 's');
 function skinsCalc(r) {
@@ -144,7 +154,15 @@ function rosterAdd(name) {
   const k = pkey(name); if (!k) return null;
   let p = S.roster.find(x => x.key === k);
   if (!p) { p = { key: k, name: String(name).trim(), official: '' }; S.roster.push(p); save('roster'); }
+  else if (p.removed) { p.removed = false; p.updated = Date.now(); save('roster'); }
   return p;
+}
+const liveRoster = () => S.roster.filter(p => !p.removed);
+// Players sorted by how often they've played (recent rounds count double), most frequent first.
+function regulars() {
+  const f = {}, cut = Date.now() - 120 * 864e5;
+  S.rounds.forEach(r => { const w = new Date(r.date).getTime() > cut ? 2 : 1; r.players.forEach(p => { const k = pkey(p.name); f[k] = (f[k] || 0) + w; }); });
+  return liveRoster().map((p, i) => ({ p, n: f[p.key] || 0, i })).sort((a, b) => b.n - a.n || a.i - b.i).map(x => x.p);
 }
 function rosterSync() { let n = S.roster.length; S.rounds.slice().reverse().forEach(r => r.players.forEach(p => rosterAdd(p.name))); return S.roster.length !== n; }
 const colorSlot = key => { const i = S.roster.findIndex(x => x.key === key); return (i < 0 ? 0 : i) % 8 + 1; };
@@ -178,7 +196,7 @@ function ratingOf(r) {
 // WHS-style score differential: adjusted gross (net double bogey cap) vs rating/slope. 18-hole complete rounds only.
 function differential(r, pi) {
   if (r.holes.length !== 18 || r.s[pi].some(v => v == null)) return null;
-  const rc = recv(r, pi), has = hasHcp(r.players[pi]);
+  const rc = recv(r, pi, true), has = hasHcp(r.players[pi]);
   const ags = r.s[pi].reduce((t, v, i) => t + Math.min(v, r.holes[i].par + (has ? 2 + rc[i] : 5)), 0);
   const rt = ratingOf(r);
   return Math.round(113 / rt.slope * (ags - rt.cr) * 10) / 10;
@@ -198,7 +216,7 @@ function playerRecords(key) {
     const t = totals(r, pi), full = t.thru === r.holes.length, st = statTotals(r, pi);
     const SK = skinsOn(r) ? skinsCalc(r) : null;
     out.push({ r, pi, date: r.date, course: r.courseName, courseId: r.courseId, n: r.holes.length, full, t, st,
-      diff: differential(r, pi), hcp: hasHcp(r.players[pi]) ? parseFloat(r.players[pi].hcp) : null, skins: SK ? SK.total[pi] : null });
+      diff: differential(r, pi), hcp: hasHcp(r.players[pi]) ? parseFloat(r.players[pi].hcp) : null, netOk: hasNet(r.players[pi]), skins: SK ? SK.total[pi] : null });
   }
   return out;
 }

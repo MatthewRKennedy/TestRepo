@@ -16,7 +16,7 @@ async function cardImage(r) {
   const SK = skinsOn(r) ? skinsCalc(r) : null;
   const sumLines = r.players.map((p, pi) => {
     const t = totals(r, pi), bits = [`${t.thru ? t.g : '–'}${t.thru ? ` (${toPar(t.toPar)})` : ''}${t.thru && t.thru < n ? ` thru ${t.thru}` : ''}`];
-    if (hasHcp(p) && t.thru) bits.push(`net ${t.net}`);
+    if (hasNet(p) && t.thru) bits.push(`net ${t.net}`);
     if (SK) bits.push(`${sk(SK.total[pi])}${SK.money ? ' ' + money(SK.money[pi]) : ''}`);
     if (r.stats) { const st = statTotals(r, pi); if (st.pHoles) bits.push(`${st.putts} putts`); if (st.firN) bits.push(`FW ${st.fir}/${st.firN}`); if (st.girN) bits.push(`GIR ${st.gir}/${st.girN}`); }
     return { name: p.name, text: bits.join(' · ') };

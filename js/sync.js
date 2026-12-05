@@ -24,7 +24,7 @@ function sheetRows(r) {
     const t = totals(r, pi), st = statTotals(r, pi), d = differential(r, pi), hs = [];
     for (let k = 0; k < 18; k++) hs.push(r.s[pi][k] ?? '');
     return [r.date, r.courseName, teeName(r.tee), r.holes.length, p.name, t.thru ? t.g : '', t.thru ? t.toPar : '', hasHcp(p) ? parseFloat(p.hcp) : '',
-      hasHcp(p) && t.thru ? t.net : '', d ?? '', SK ? SK.total[pi] : '', SK && SK.money ? SK.money[pi] : '',
+      hasStrokes(p) ? parseFloat(p.strokes) : '', hasNet(p) && t.thru ? t.net : '', d ?? '', SK ? SK.total[pi] : '', SK && SK.money ? SK.money[pi] : '',
       r.stats && st.pHoles ? st.putts : '', r.stats && st.firN ? `${st.fir} of ${st.firN}` : '', r.stats && st.girN ? `${st.gir} of ${st.girN}` : '', ...hs, r.id];
   });
 }
@@ -61,7 +61,7 @@ function mergeRemote(j) {
   S.rounds = S.rounds.filter(r => !r.synced || remote.has(String(r.id)) || S.outbox.includes(r.id));
   for (const [id, x] of remote) {
     let r; try { r = JSON.parse(x.json); } catch (e) { continue; }
-    if (S.delbox.includes(id)) continue;
+    if (S.delbox.includes(id) || (S.round && String(S.round.id) === id)) continue;
     const i = S.rounds.findIndex(q => String(q.id) === id);
     if (i < 0) S.rounds.push(Object.assign(r, { synced: true }));
     else if ((r.updated || 0) >= (S.rounds[i].updated || 0)) S.rounds[i] = Object.assign(r, { synced: true });
@@ -79,8 +79,8 @@ function mergeRemote(j) {
   for (const x of j.players || []) {
     let rp; try { rp = JSON.parse(x.json); } catch (e) { continue; }
     const lp = S.roster.find(p => p.key === rp.key);
-    if (!lp) S.roster.push({ key: rp.key, name: rp.name, official: rp.official || '', updated: rp.updated, pushed: rp.updated });
-    else if ((rp.updated || 0) > (lp.updated || 0)) Object.assign(lp, { name: rp.name, official: rp.official || '', updated: rp.updated, pushed: rp.updated });
+    if (!lp) S.roster.push({ key: rp.key, name: rp.name, official: rp.official || '', removed: !!rp.removed, updated: rp.updated, pushed: rp.updated });
+    else if ((rp.updated || 0) > (lp.updated || 0)) Object.assign(lp, { name: rp.name, official: rp.official || '', removed: !!rp.removed, updated: rp.updated, pushed: rp.updated });
   }
   sortRounds(); rosterSync();
 }

@@ -4,8 +4,9 @@ A phone app (installable web app) for keeping score with your group. Open it on 
 
 - **Finds the course you're on** from your phone's GPS and loads the scorecard (holes, pars, stroke index, yardages per tee) from OpenStreetMap.
 - **Knows which hole you're on.** Walk onto the next tee and it moves there by itself once everyone's score for the hole is in; otherwise it offers "You're on hole 7 · Go".
-- **Keeps score for up to 6 players** with one tap per hole, with running totals, Out / In / Total, net and Stableford.
-- **Runs your skins game**: lowest score wins the hole (gross or net), carry-overs, automatic birdie/eagle bonuses, a one-tap **+ Skin** for sandies, greenies, chip-ins or anything your group plays, and a dollar settlement.
+- **Keeps score for up to 6 players** with one tap per hole, with running totals, Out / In / Total, net and Stableford. Pick your regulars (most frequent first) with one tap at setup.
+- **Strokes override**: enter how many strokes each player gets (or tap *Strokes off the low man*) and the app puts them on the hardest holes by hole handicap; change them mid-round from the scorecard.
+- **Runs your skins game** (the scorecard shades each skin in the winner's colour): lowest score wins the hole (gross or net), carry-overs, automatic birdie/eagle bonuses, a one-tap **+ Skin** for sandies, greenies, chip-ins or anything your group plays, and a dollar settlement.
 - **Optional stats**: putts and fairways for everyone, greens in regulation worked out automatically. Turned on per round at setup, hidden otherwise.
 - **Handicaps**: each player's index is calculated the World Handicap System way (best 8 of the last 20 differentials, using each course's rating and slope) — an estimate, not an official index. You can enter an official index per player instead. Round setup fills each player's course handicap in; you can change it before teeing off.
 - **History & stats**: every round for every player, per-player averages, bests, putts/fairways/greens, skins, per-course results, hardest holes, and a **Trends** chart (score, net, handicap index, differential, putts, fairways, greens, skins) for everyone, by course and period.

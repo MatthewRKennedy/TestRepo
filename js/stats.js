@@ -16,7 +16,7 @@ function metricOf(rec, m) {
   const t = rec.t, st = rec.st, full = rec.full;
   switch (m) {
     case 'score': return rec.n === 18 && full ? t.g : null;
-    case 'net': return rec.n === 18 && full && rec.hcp != null ? t.net : null;
+    case 'net': return rec.n === 18 && full && rec.netOk ? t.net : null;
     case 'topar': return full ? Math.round(t.toPar * 18 / rec.n * 10) / 10 : null;
     case 'diff': return rec.diff;
     case 'index': return rec.index;
@@ -33,7 +33,7 @@ function recordsWithIndex(key) {
   for (const x of recs) { if (x.diff != null) diffs.unshift(x.diff); x.index = hIndex(diffs); }
   return recs;
 }
-function allPlayers() { rosterSync(); return S.roster; }
+function allPlayers() { rosterSync(); return liveRoster(); }
 
 /* ---------- rounds ---------- */
 function roundsView() {
@@ -58,7 +58,7 @@ ${ps.length ? `<ul class="list">${rows}</ul>` : ''}
 <form id="addpf" class="search"><input type="text" id="newp" placeholder="Add a player by name" aria-label="New player name" autocomplete="off"><button class="btn dark">Add</button></form>${syncLine()}</div>`;
 }
 function playerView(key) {
-  const p = S.roster.find(x => x.key === key); if (!p) return go('players');
+  const p = S.roster.find(x => x.key === key && !x.removed); if (!p) return go('players');
   const recs = recordsWithIndex(key).reverse(); // newest first
   const s18 = recs.filter(x => x.n === 18 && x.full), ix = playerIndex(key);
   const last20 = recs.filter(x => x.diff != null).slice(0, 20), used = new Set();
@@ -80,6 +80,7 @@ ${skins.length ? tile('Skins won', skins.reduce((a, x) => a + x.skins, 0), `in $
 <form id="offf" class="panel" data-k="${esc(key)}"><label class="f" for="offi">Official handicap index (optional)</label><div class="search" style="margin:0"><input type="text" inputmode="decimal" id="offi" value="${esc(off)}" placeholder="${ix != null ? 'Calculated: ' + ix.toFixed(1) : 'e.g. 12.4'}"><button class="btn dark">Save</button></div>
 <p class="mute small" style="margin:6px 0 0">If set, round setup uses this instead of the calculated index. Leave blank to use the calculated one.</p></form>
 <p><a class="btn" href="#trends" data-a="trendfor" data-k="${esc(key)}">See ${esc(p.name)}'s trends</a></p>
+<details class="panel"><summary>Rename or merge</summary><form id="renf" data-k="${esc(key)}"><label class="f" for="rn">New name. Use another player's name to merge the two (for example "Dave" and "Dave S").</label><div class="search" style="margin:0"><input type="text" id="rn" list="rlist" value="${esc(p.name)}" autocomplete="off"><button class="btn dark">Save</button></div></form>${rosterList()}</details>
 ${Object.keys(byCourse).length ? `<h2>By course</h2><div class="scroll"><table class="grid"><thead><tr><th>Course</th><th>Rounds</th><th>Avg 18</th><th>Best</th><th>± par / 18</th></tr></thead><tbody>
 ${Object.values(byCourse).map(c => `<tr><td><a href="#course-${encodeURIComponent(c.id)}">${esc(c.name)}</a></td><td>${c.n}</td><td>${c.s18.length ? f1(avg(c.s18)) : '–'}</td><td>${c.s18.length ? Math.min(...c.s18) : '–'}</td><td>${c.tp.length ? toPar(Math.round(avg(c.tp))) : '–'}</td></tr>`).join('')}</tbody></table></div>` : ''}
 ${recs.length ? `<h2>Rounds</h2><div class="scroll"><table class="grid"><thead><tr><th>Date</th><th>Course</th><th>Score</th><th>Net</th><th>Diff.</th></tr></thead><tbody>
@@ -101,7 +102,7 @@ function courseView(id) {
   const c = S.courses[id], name = rs[0].courseName, pl = {}, holes = {};
   rs.forEach(r => r.players.forEach((p, pi) => {
     const k = pkey(p.name), t = totals(r, pi), o = pl[k] = pl[k] || { name: p.name, key: k, n: 0, s: [], net: [] };
-    o.n++; if (r.holes.length === 18 && t.thru === 18) { o.s.push(t.g); if (hasHcp(p)) o.net.push(t.net); }
+    o.n++; if (r.holes.length === 18 && t.thru === 18) { o.s.push(t.g); if (hasNet(p)) o.net.push(t.net); }
     r.holes.forEach((h, i) => { const v = r.s[pi][i]; if (v == null) return; const x = holes[h.n] = holes[h.n] || { n: h.n, par: h.par, v: [] }; x.v.push(v); });
   }));
   const hl = Object.values(holes).sort((a, b) => a.n - b.n).map(h => Object.assign(h, { a: avg(h.v), d: avg(h.v) - h.par, b: h.v.filter(v => v < h.par).length / h.v.length }));
@@ -193,11 +194,28 @@ function drawTrend(rounds, series) {
 function niceStep(x) { const p = 10 ** Math.floor(Math.log10(x || 1)), f = x / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; }
 const shortDate = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: '2-digit' }); };
 
+const rosterList = () => `<datalist id="rlist">${liveRoster().map(p => `<option value="${esc(p.name)}">`).join('')}</datalist>`;
+async function renamePlayer(oldKey, name) {
+  name = name.trim(); const nk = pkey(name), old = S.roster.find(p => p.key === oldKey);
+  if (!nk || !old) return;
+  if (nk === oldKey && name === old.name) return;
+  const into = S.roster.find(p => p.key === nk && p !== old && !p.removed);
+  if (into && !await ask(`Merge ${old.name} into ${into.name}? All of ${old.name}'s rounds will count as ${into.name}'s.`, 'Merge')) return;
+  const now = Date.now();
+  S.rounds.forEach(r => { let hit = false; r.players.forEach(p => { if (pkey(p.name) === oldKey) { p.name = into ? into.name : name; hit = true; } }); if (hit) { r.updated = now; if (!S.outbox.includes(r.id)) S.outbox.push(r.id); } });
+  if (S.round) S.round.players.forEach(p => { if (pkey(p.name) === oldKey) p.name = into ? into.name : name; });
+  if (into) { if (!into.official && old.official) into.official = old.official; into.updated = now; Object.assign(old, { removed: true, updated: now }); }
+  else if (nk === oldKey) Object.assign(old, { name, updated: now });
+  else { Object.assign(old, { removed: true, updated: now }); S.roster.push({ key: nk, name, official: old.official || '', updated: now }); }
+  S.players.forEach(p => { if (pkey(p.name) === oldKey) p.name = into ? into.name : name; });
+  save('rounds', 'roster', 'outbox', 'round', 'players'); syncNow(true);
+  toast(into ? 'Players merged' : 'Player renamed'); go('player-' + encodeURIComponent(into ? into.key : nk));
+}
 const statViews = { history: roundsView, players: playersView, player: playerView, courses: coursesView, course: courseView, trends: trendsView };
 const statActs = {
   thide: b => { const k = b.dataset.k; if (T.hide.has(k)) T.hide.delete(k); else T.hide.add(k); trendsView(); },
   trendfor: b => { T.hide = new Set(S.roster.map(p => p.key).filter(k => k !== b.dataset.k)); go('trends'); },
-  async delplayer(b) { if (!await ask('Remove this player from the list?', 'Remove')) return; S.roster = S.roster.filter(p => p.key !== b.dataset.k); save('roster'); go('players'); },
+  async delplayer(b) { if (!await ask('Remove this player from the list?', 'Remove')) return; const p = S.roster.find(x => x.key === b.dataset.k); Object.assign(p, { removed: true, updated: Date.now() }); save('roster'); syncNow(true); go('players'); },
 };
 document.addEventListener('change', e => {
   const t = e.target; if (!t.dataset || !t.dataset.t) return;
@@ -206,6 +224,7 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('submit', e => {
   if (e.target.id === 'addpf') { e.preventDefault(); const n = document.getElementById('newp').value.trim(); if (n) { rosterAdd(n); playersView(); } }
+  if (e.target.id === 'renf') { e.preventDefault(); renamePlayer(e.target.dataset.k, document.getElementById('rn').value); }
   if (e.target.id === 'offf') {
     e.preventDefault(); const p = S.roster.find(x => x.key === e.target.dataset.k), v = document.getElementById('offi').value.trim();
     if (v && !(parseFloat(v) >= -10 && parseFloat(v) <= 54)) return toast('Enter an index between −10 and 54');

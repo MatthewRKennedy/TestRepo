@@ -11,7 +11,7 @@
  */
 const GROUP_KEY = 'change-this-passphrase';
 
-const SCORE_HEADERS = ['Date', 'Course', 'Tees', 'Holes', 'Player', 'Gross', 'To par', 'Handicap', 'Net', 'Differential',
+const SCORE_HEADERS = ['Date', 'Course', 'Tees', 'Holes', 'Player', 'Gross', 'To par', 'Handicap', 'Strokes', 'Net', 'Differential',
   'Skins', 'Skins $', 'Putts', 'Fairways', 'Greens in reg.',
   'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13', 'H14', 'H15', 'H16', 'H17', 'H18', 'Round ID'];
 
