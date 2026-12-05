@@ -1,27 +1,41 @@
 # Golf Scorecard
 
-A phone-friendly golf scoring app. Open it on the course and it:
+A phone app (installable web app) for keeping score with your group. Open it on the course and it:
 
-- **Finds the course you're on** using your phone's GPS, and loads the scorecard (holes, pars, stroke index, yardages per tee) from OpenStreetMap.
-- **Keeps score for up to 6 players** with one tap per hole: tap the number for par, `+`/`−` for anything else.
-- **Totals everything automatically**: running score to par, Out / In / Total, net score and Stableford points when you enter handicaps, and putts if you turn that on.
-- **Runs your skins game**: lowest score wins the hole (gross or net), ties carry over (or drop), automatic birdie/eagle bonus skins, and a one-tap **+ Skin** on every player for sandies, greenies, chip-ins or anything your group plays. End-of-round totals show skins per player, hole by hole, and an optional dollar settlement.
-- **Shows live GPS yardage** to the front, middle and back of the green, with a drawing of the hole, wherever the course is mapped in detail.
-- **Saves your rounds** on the phone, with round history, average and best score.
-- **Works offline** once opened, and installs to your home screen like a regular app.
+- **Finds the course you're on** from your phone's GPS and loads the scorecard (holes, pars, stroke index, yardages per tee) from OpenStreetMap.
+- **Knows which hole you're on.** Walk onto the next tee and it moves there by itself once everyone's score for the hole is in; otherwise it offers "You're on hole 7 · Go".
+- **Keeps score for up to 6 players** with one tap per hole, with running totals, Out / In / Total, net and Stableford.
+- **Runs your skins game**: lowest score wins the hole (gross or net), carry-overs, automatic birdie/eagle bonuses, a one-tap **+ Skin** for sandies, greenies, chip-ins or anything your group plays, and a dollar settlement.
+- **Optional stats**: putts and fairways for everyone, greens in regulation worked out automatically. Turned on per round at setup, hidden otherwise.
+- **Handicaps**: each player's index is calculated the World Handicap System way (best 8 of the last 20 differentials, using each course's rating and slope) — an estimate, not an official index. You can enter an official index per player instead. Round setup fills each player's course handicap in; you can change it before teeing off.
+- **History & stats**: every round for every player, per-player averages, bests, putts/fairways/greens, skins, per-course results, hardest holes, and a **Trends** chart (score, net, handicap index, differential, putts, fairways, greens, skins) for everyone, by course and period.
+- **Shares the round** as a scorecard picture plus a text summary through your phone's share menu.
+- **Shared history in a Google Sheet** so your whole group sees the same rounds, handicaps and trends.
+- **Shows live GPS yardage** to the front, middle and back of the green where the course is mapped, works offline, and installs to your home screen.
 
 ## Install on your phone
 
-**Samsung Galaxy / Android (Chrome):** open the app's address, then tap the **Install app on this phone** button on the home screen (or ⋮ → *Add to home screen* → *Install*).
+**Samsung Galaxy / Android (Chrome):** open the app's address, then tap **Install app on this phone** (or ⋮ → *Add to home screen* → *Install*).
 **Samsung Internet:** tap ≡ → *Add page to* → *Home screen*.
 **iPhone (Safari):** tap Share → *Add to Home Screen*.
 
 Then open **Scorecard** from your home screen and tap **Allow** when it asks for your location.
 
+## Shared history (Google Sheet) — one-time setup
+
+1. On a computer, create a Google Sheet (go to `sheets.new`).
+2. **Extensions → Apps Script**. Replace the code with [`google-sheet/Code.gs`](google-sheet/Code.gs) (the app's *Shared history* page has a **Copy the script** button).
+3. Change `change-this-passphrase` near the top to a passphrase for your group and save.
+4. **Deploy → New deployment → Web app**, *Execute as* **Me**, *Who has access* **Anyone**, **Deploy**, and allow the permissions.
+5. In the app open **Shared history**, paste the **Web app URL** and the passphrase, tap **Connect**.
+6. Tap **Share invite link** and send it to your group. Opening it connects their app.
+
+One person keeps score; when the round is saved it uploads, and everyone's app pulls the group's history. The **Scores** tab has one readable row per player per round; the hidden **Data / Courses / Players** tabs are what the app reads back. Rounds saved with no signal upload automatically later.
+
 ## If a course is missing or wrong
 
-Course data comes from [OpenStreetMap](https://www.openstreetmap.org), so coverage varies. If pars or hole data are missing, tap **Edit scorecard**: your corrections are saved for that course on your phone. You can also search by name, or enter a scorecard by hand.
+Course data comes from [OpenStreetMap](https://www.openstreetmap.org), so coverage varies. Tap **Edit scorecard** to fix pars, stroke index, yardages, and to enter the **course rating and slope** (printed on the scorecard) — they make the handicaps accurate. Edits are saved and shared with your group.
 
 ## Files
 
-Plain HTML/CSS/JavaScript, no build step: `index.html`, `app.css`, `app.js`, `sw.js` (offline cache), `manifest.webmanifest` (home-screen install), and the icons. When you change the app, bump `V` in `sw.js` so phones pick up the new version.
+Plain HTML/CSS/JavaScript, no build step: `index.html`, `app.css`, `js/` (`core.js` state and scoring, `osm.js` course lookup, `stats.js` history/handicaps/trends, `sync.js` Google Sheet, `share.js` scorecard picture, `app.js` screens), `sw.js` (offline cache), `manifest.webmanifest`, icons, and `google-sheet/Code.gs`. When you change the app, bump `V` in `sw.js` so phones pick up the new version.

@@ -1,0 +1,216 @@
+'use strict';
+/* Shared state, storage, helpers, scoring and skins maths. */
+/* ---------- basics ---------- */
+const app = document.getElementById('app');
+const modal = document.getElementById('modal');
+const topinfo = document.getElementById('topinfo');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('gs.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('gs.' + k, JSON.stringify(v)); } catch (e) { toast('Could not save on this device'); } }
+};
+const S = {
+  courses: store.get('courses', {}),
+  players: store.get('players', [{ name: 'Me', hcp: '' }]),
+  round: store.get('round', null),
+  rounds: store.get('rounds', []),
+  setup: store.get('setup', null),
+  settings: Object.assign({ units: 'yd', stats: false }, store.get('settings', {})),
+  roster: store.get('roster', []),          // [{key, name, official}] in first-seen order (sets chart colours)
+  sync: Object.assign({ url: '', key: '', last: 0, sheet: '', err: '' }, store.get('sync', {})),
+  outbox: store.get('outbox', []),          // round ids waiting to upload
+  delbox: store.get('delbox', []),          // round ids waiting to be deleted remotely
+  skinPrefs: Object.assign({ on: true, net: false, carry: true, birdie: true, types: 'Sandy, Greenie, Chip-in, Other', value: '' }, store.get('skinprefs', {})),
+  autoPick: false,
+};
+if (S.settings.putts) { S.settings.stats = true; delete S.settings.putts; }
+const save = (...keys) => keys.forEach(k => store.set(k === 'skinPrefs' ? 'skinprefs' : k, S[k]));
+
+let toastT;
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600);
+}
+function ask(msg, ok = 'OK', cancel = 'Cancel') {
+  return new Promise(res => {
+    modal.innerHTML = `<div class="dlg" role="dialog" aria-modal="true"><p>${esc(msg)}</p><div class="row"><button class="btn" data-r="0">${esc(cancel)}</button><button class="btn pri" data-r="1">${esc(ok)}</button></div></div>`;
+    modal.hidden = false;
+    modal.onclick = e => {
+      const b = e.target.closest('[data-r]');
+      if (!b && e.target !== modal) return;
+      modal.hidden = true; modal.onclick = null;
+      res(!!b && b.dataset.r === '1');
+    };
+    modal.querySelector('[data-r="1"]').focus();
+  });
+}
+
+function choose(title, opts) {
+  return new Promise(res => {
+    modal.innerHTML = `<div class="dlg" role="dialog" aria-modal="true"><p><b>${esc(title)}</b></p><div class="choices">${opts.map((o, i) => `<button class="btn" data-c="${i}">${esc(o)}</button>`).join('')}</div><button class="btn ghost" data-c="-1" style="width:100%;margin-top:10px">Cancel</button></div>`;
+    modal.hidden = false;
+    modal.onclick = e => {
+      const b = e.target.closest('[data-c]');
+      if (!b && e.target !== modal) return;
+      modal.hidden = true; modal.onclick = null;
+      res(b && +b.dataset.c >= 0 ? opts[+b.dataset.c] : null);
+    };
+  });
+}
+
+/* ---------- formatting & geo ---------- */
+const RAD = Math.PI / 180;
+function dist(a, b) {
+  const dLat = (b[0] - a[0]) * RAD, dLon = (b[1] - a[1]) * RAD;
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * RAD) * Math.cos(b[0] * RAD) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(s));
+}
+const pathLen = pts => pts.reduce((t, p, i) => i ? t + dist(pts[i - 1], p) : 0, 0);
+const centroid = pts => { let a = 0, b = 0; for (const p of pts) { a += p[0]; b += p[1]; } return [a / pts.length, b / pts.length]; };
+const YD = 1.09361;
+const unit = () => S.settings.units === 'm' ? 'm' : 'yd';
+const conv = m => Math.round(S.settings.units === 'm' ? m : m * YD);
+const fmtLen = m => m ? conv(m) + ' ' + unit() : '';
+const toPar = n => n === 0 ? 'E' : n > 0 ? '+' + n : '−' + Math.abs(n);
+const scoreCls = d => d <= -2 ? 'eg' : d === -1 ? 'bd' : d === 0 ? 'pr' : d === 1 ? 'bg' : 'db';
+const NAMES = { '-3': 'Albatross', '-2': 'Eagle', '-1': 'Birdie', 0: 'Par', 1: 'Bogey', 2: 'Double bogey', 3: 'Triple bogey' };
+const scoreName = (v, par) => v === 1 ? 'Hole in one!' : NAMES[v - par] || (v - par > 0 ? '+' + (v - par) : '');
+const teeName = t => !t || t === 'default' ? 'Standard' : t.charAt(0).toUpperCase() + t.slice(1);
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const fmtDate = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); };
+const kmOrMi = m => S.settings.units === 'm' ? (m / 1000).toFixed(1) + ' km' : (m / 1609.34).toFixed(1) + ' mi';
+
+
+/* ---------- scoring ---------- */
+function recv(r, pi) {
+  const n = r.holes.length; let ch = parseFloat(r.players[pi].hcp);
+  const out = Array(n).fill(0);
+  if (!isFinite(ch)) return out;
+  if (n <= 9) ch = ch / 2;
+  ch = Math.round(ch);
+  const sg = Math.sign(ch), a = Math.abs(ch), base = Math.floor(a / n), ex = a % n;
+  r.holes.map((h, i) => ({ i, k: h.hcp || 100 + i })).sort((x, y) => x.k - y.k)
+    .forEach((o, rank) => { const rr = sg > 0 ? rank : n - 1 - rank; out[o.i] = sg * (base + (rr < ex ? 1 : 0)); });
+  return out;
+}
+function totals(r, pi, from = 0, to = r.holes.length) {
+  const rc = recv(r, pi); const t = { g: 0, par: 0, thru: 0, net: 0, pts: 0, putts: 0, toPar: 0, netToPar: 0 };
+  for (let i = from; i < to; i++) {
+    const v = r.s[pi][i]; if (v == null) continue;
+    const par = r.holes[i].par;
+    t.g += v; t.par += par; t.thru++; t.net += v - rc[i];
+    t.pts += Math.max(0, 2 + par + rc[i] - v); t.putts += (r.p[pi] && r.p[pi][i]) || 0;
+  }
+  t.toPar = t.g - t.par; t.netToPar = t.net - t.par;
+  return t;
+}
+const hasHcp = p => isFinite(parseFloat(p.hcp));
+const skinsOn = r => !!(r.skins && r.skins.on && r.players.length > 1);
+const sk = n => n + ' skin' + (n === 1 ? '' : 's');
+function skinsCalc(r) {
+  const k = r.skins, np = r.players.length, nh = r.holes.length;
+  const o = { hole: [], won: Array(np).fill(0), bonus: Array(np).fill(0), cell: r.players.map(() => Array(nh).fill(0)), tags: r.players.map(() => []), carry: 0 };
+  const rc = r.players.map((_, pi) => recv(r, pi));
+  let carry = 0, blocked = false;
+  for (let i = 0; i < nh; i++) {
+    const h = r.holes[i];
+    for (let pi = 0; pi < np; pi++) {
+      const v = r.s[pi][i], list = (r.bx && r.bx[pi][i]) || [];
+      const bird = k.birdie && v != null ? Math.max(0, h.par - v) : 0;
+      const b = list.length + bird;
+      o.bonus[pi] += b; o.cell[pi][i] += b;
+      if (bird) o.tags[pi].push({ n: h.n, t: v - h.par <= -2 ? 'Eagle' : 'Birdie', x: bird });
+      list.forEach(t => o.tags[pi].push({ n: h.n, t, x: 1 }));
+    }
+    const sc = r.s.map((s, pi) => s[i] == null ? null : s[i] - (k.net ? rc[pi][i] : 0));
+    if (blocked || sc.some(v => v == null)) { o.hole.push({ st: 'open', worth: blocked ? null : 1 + carry, carried: carry }); if (k.carry) blocked = true; continue; }
+    const min = Math.min(...sc), win = sc.filter(v => v === min).length === 1 ? sc.indexOf(min) : -1, worth = 1 + carry;
+    if (win >= 0) { o.won[win] += worth; o.cell[win][i] += worth; o.hole.push({ st: 'won', p: win, worth, carried: carry }); carry = 0; }
+    else { o.hole.push({ st: 'tie', worth, carried: carry }); carry = k.carry ? worth : 0; }
+  }
+  o.carry = blocked ? 0 : carry;
+  o.total = o.won.map((w, pi) => w + o.bonus[pi]);
+  const v = parseFloat(String(k.value).replace(/[^0-9.]/g, '')), all = o.total.reduce((a, b) => a + b, 0);
+  o.money = v > 0 ? o.total.map(t => v * (t * np - all)) : null;
+  return o;
+}
+const money = n => (n < 0 ? '−$' : n > 0 ? '+$' : '$') + Math.abs(n).toFixed(Math.abs(n) % 1 ? 2 : 0);
+const courseHole = (r, i) => { const c = S.courses[r.courseId]; return c && c.holes.find(h => h.n === r.holes[i].n); };
+
+/* ---------- players, stats and handicaps ---------- */
+const pkey = n => String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
+function rosterAdd(name) {
+  const k = pkey(name); if (!k) return null;
+  let p = S.roster.find(x => x.key === k);
+  if (!p) { p = { key: k, name: String(name).trim(), official: '' }; S.roster.push(p); save('roster'); }
+  return p;
+}
+function rosterSync() { let n = S.roster.length; S.rounds.slice().reverse().forEach(r => r.players.forEach(p => rosterAdd(p.name))); return S.roster.length !== n; }
+const colorSlot = key => { const i = S.roster.findIndex(x => x.key === key); return (i < 0 ? 0 : i) % 8 + 1; };
+
+// Fairway hit (true/false/null) only counts on par 4s and 5s; GIR is worked out from score and putts.
+function holeStats(r, pi, i) {
+  const v = r.s[pi][i], pt = r.p && r.p[pi] ? r.p[pi][i] : null, par = r.holes[i].par;
+  const fw = par > 3 && r.fw && r.fw[pi] ? r.fw[pi][i] : null;
+  return { putts: pt, fw, gir: v != null && pt != null ? v - pt <= par - 2 : null };
+}
+function statTotals(r, pi) {
+  const o = { putts: 0, pHoles: 0, fir: 0, firN: 0, gir: 0, girN: 0 };
+  if (!r.stats) return o;
+  r.holes.forEach((h, i) => {
+    const x = holeStats(r, pi, i);
+    if (x.putts != null) { o.putts += x.putts; o.pHoles++; }
+    if (x.fw != null) { o.firN++; if (x.fw) o.fir++; }
+    if (x.gir != null) { o.girN++; if (x.gir) o.gir++; }
+  });
+  return o;
+}
+const pct = (a, b) => b ? Math.round(100 * a / b) + '%' : '–';
+
+// Course rating & slope for the tee played; falls back to par / 113 (marked as estimated).
+function ratingOf(r) {
+  if (r.rating && r.rating.cr && r.rating.slope) return r.rating;
+  const c = S.courses[r.courseId], t = c && c.rating && (c.rating[r.tee || 'default'] || c.rating.default);
+  if (r.holes.length === 18 && t && t.cr && t.slope) return t;
+  return { cr: r.holes.reduce((a, h) => a + h.par, 0), slope: 113, est: true };
+}
+// WHS-style score differential: adjusted gross (net double bogey cap) vs rating/slope. 18-hole complete rounds only.
+function differential(r, pi) {
+  if (r.holes.length !== 18 || r.s[pi].some(v => v == null)) return null;
+  const rc = recv(r, pi), has = hasHcp(r.players[pi]);
+  const ags = r.s[pi].reduce((t, v, i) => t + Math.min(v, r.holes[i].par + (has ? 2 + rc[i] : 5)), 0);
+  const rt = ratingOf(r);
+  return Math.round(113 / rt.slope * (ags - rt.cr) * 10) / 10;
+}
+const WHS = { 3: [1, -2], 4: [1, -1], 5: [1, 0], 6: [2, -1], 7: [2, 0], 8: [2, 0], 9: [3, 0], 10: [3, 0], 11: [3, 0], 12: [4, 0], 13: [4, 0], 14: [4, 0], 15: [5, 0], 16: [5, 0], 17: [6, 0], 18: [6, 0], 19: [7, 0], 20: [8, 0] };
+function hIndex(diffs) { // newest first
+  const d = diffs.slice(0, 20); if (d.length < 3) return null;
+  const [k, adj] = WHS[d.length], low = d.slice().sort((a, b) => a - b).slice(0, k);
+  return Math.min(54, Math.round((low.reduce((a, b) => a + b, 0) / k + adj) * 10) / 10);
+}
+const sortRounds = () => S.rounds.sort((a, b) => b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)));
+// Every round a player appears in, newest first, with the numbers the stats screens need.
+function playerRecords(key) {
+  const out = [];
+  for (const r of S.rounds) {
+    const pi = r.players.findIndex(p => pkey(p.name) === key); if (pi < 0) continue;
+    const t = totals(r, pi), full = t.thru === r.holes.length, st = statTotals(r, pi);
+    const SK = skinsOn(r) ? skinsCalc(r) : null;
+    out.push({ r, pi, date: r.date, course: r.courseName, courseId: r.courseId, n: r.holes.length, full, t, st,
+      diff: differential(r, pi), hcp: hasHcp(r.players[pi]) ? parseFloat(r.players[pi].hcp) : null, skins: SK ? SK.total[pi] : null });
+  }
+  return out;
+}
+function playerIndex(key) { const recs = playerRecords(key); return hIndex(recs.map(x => x.diff).filter(d => d != null)); }
+function indexFor(key) {
+  const p = S.roster.find(x => x.key === key), off = p && parseFloat(p.official);
+  if (isFinite(off)) return { v: off, src: 'official' };
+  const v = playerIndex(key); return v == null ? null : { v, src: 'calculated' };
+}
+function courseHcp(idx, c, tee) {
+  const t = c && c.rating && (c.rating[tee || 'default'] || c.rating.default), par = c ? c.holes.slice(0, 18).reduce((a, h) => a + h.par, 0) : 72;
+  return Math.round(t && t.cr && t.slope ? idx * t.slope / 113 + (t.cr - par) : idx);
+}
+const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+const f1 = v => v == null ? '–' : (Math.round(v * 10) / 10).toFixed(1);
