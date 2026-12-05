@@ -20,9 +20,11 @@ const S = {
   sync: Object.assign({ url: '', key: '', last: 0, sheet: '', err: '' }, store.get('sync', {})),
   outbox: store.get('outbox', []),          // round ids waiting to upload
   delbox: store.get('delbox', []),          // round ids waiting to be deleted remotely
-  skinPrefs: Object.assign({ on: true, net: false, carry: true, birdie: true, types: 'Sandy, Greenie, Chip-in, Other', value: '' }, store.get('skinprefs', {})),
+  skinPrefs: Object.assign({ on: true, net: true, carry: true, birdie: true, types: 'Sandy, Greenie, Chip-in, Other', value: '1' }, store.get('skinprefs', {})),
   autoPick: false,
 };
+// Skins are always decided after strokes now, and a skin is worth $1 unless changed.
+if (!S.skinPrefs.v2) { S.skinPrefs.net = true; if (String(S.skinPrefs.value).trim() === '') S.skinPrefs.value = '1'; S.skinPrefs.v2 = true; }
 if (S.settings.putts) { S.settings.stats = true; delete S.settings.putts; }
 const save = (...keys) => keys.forEach(k => store.set(k === 'skinPrefs' ? 'skinprefs' : k, S[k]));
 

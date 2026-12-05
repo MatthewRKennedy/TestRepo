@@ -241,13 +241,14 @@ ${r.stats ? (st => `<div class="kv"><span>Putts</span><b>${st.pHoles ? st.putts 
 <div class="sum">${sums}</div><div class="scroll">${t}</div>
 <p class="mute small legendline">${skinsOn(r) ? 'Shaded score = won the skin on that hole (in that player\'s colour); → = tied, skin carried. ' : ''}${r.players.some(hasNet) ? '• = handicap stroke on that hole. ' : ''}Circle = birdie or better, square = bogey or worse.</p>${skinsOn(r) ? skinsCard(r, past) : ''}
 ${past ? `<div class="row"><button class="btn dark" data-a="share" data-id="${esc(r.id)}">Share scores</button><button class="btn" data-a="reopen" data-id="${esc(r.id)}">Edit scores</button><button class="btn danger" data-a="delround" data-id="${esc(r.id)}">Delete round</button></div>`
-      : `<div class="row"><button class="btn" data-a="resume">Back to hole ${r.holes[r.cur].n}</button><button class="btn" data-a="strokes">Handicaps &amp; strokes</button><button class="btn dark" data-a="share">Share scores</button></div><div style="height:10px"></div><button class="btn pri big" data-a="finish">Finish &amp; save round</button>`}</div>`;
+      : `<div class="row"><button class="btn" data-a="resume">Back to hole ${r.holes[r.cur].n}</button><button class="btn" data-a="strokes">Strokes &amp; skin value</button><button class="btn dark" data-a="share">Share scores</button></div><div style="height:10px"></div><button class="btn pri big" data-a="finish">Finish &amp; save round</button>`}</div>`;
   },
 
   strokes() {
     const r = S.round; if (!r) return go('home');
-    app.innerHTML = `<div class="wrap"><h1>Handicaps &amp; strokes</h1><p class="mute">Changes apply to this round straight away: net, Stableford and skins are recalculated.</p>
+    app.innerHTML = `<div class="wrap"><h1>Strokes &amp; skin value</h1><p class="mute">Changes apply to this round straight away: net, Stableford and skins are recalculated.</p>
 <section class="panel">${playerRows(r.players, 'rf')}${strokesTools(r.players)}</section>
+${skinsOn(r) ? `<section class="panel"><label class="f" for="rkv">Each skin is worth</label><div class="money"><span aria-hidden="true">$</span><input type="text" inputmode="decimal" id="rkv" data-rk="value" value="${esc(r.skins.value)}" placeholder="0" aria-label="Dollars per skin"></div></section>` : ''}
 <button class="btn pri big" data-a="resume">Back to hole ${r.holes[r.cur].n}</button></div>`;
   },
   edit() {
@@ -277,7 +278,7 @@ function skinsCard(r, past) {
     const note = hs.st === 'tie' ? ` <small class="mute">${k.carry ? 'carry' : 'tie'}</small>` : '';
     return `<tr><td${past ? '' : ` class="go" data-a="jump" data-i="${i}"`}>${h.n}${note}</td>${r.players.map((_, pi) => `<td class="${hs.st === 'won' && hs.p === pi ? 'skw s' + colorSlot(pkey(r.players[pi].name)) : ''}">${SK.cell[pi][i] || ''}</td>`).join('')}</tr>`; }).join('');
   const tags = r.players.map((p, pi) => SK.tags[pi].length ? `<li><b>${esc(p.name)}:</b> ${SK.tags[pi].map(x => `${esc(x.t)}${x.x > 1 ? ' ×' + x.x : ''} (${x.n})`).join(', ')}</li>` : '').join('');
-  return `<h2 style="margin-top:8px">Skins</h2><p class="mute small">${k.net ? 'Net' : 'Gross'} scores · ties ${k.carry ? 'carry over' : 'are dropped'}${k.birdie ? ' · birdie bonus on' : ''}${SK.money ? ` · $${esc(String(k.value).replace(/[^0-9.]/g, ''))} a skin` : ''}</p>
+  return `<h2 style="margin-top:8px">Skins</h2><p class="mute small">${k.net ? 'After strokes' : 'Gross scores'} · ties ${k.carry ? 'carry over' : 'are dropped'}${k.birdie ? ' · birdie bonus on' : ''}${SK.money ? ` · $${esc(String(k.value).replace(/[^0-9.]/g, ''))} a skin` : ''}</p>
 <div class="sum">${panels}</div>
 <div class="scroll"><table class="card skt"><thead><tr><th>Hole</th>${r.players.map(p => `<th>${esc(p.name)}</th>`).join('')}</tr></thead><tbody>${rows}
 <tr class="tot"><td>Total</td>${SK.total.map(x => `<td>${x}</td>`).join('')}</tr></tbody></table></div>
@@ -318,11 +319,18 @@ function playerRows(ps, f) {
 <div id="plist">${ps.map((p, i) => `<div class="prow"><input type="text" data-${f}="name" data-i="${i}" value="${esc(p.name)}" placeholder="Name" aria-label="Player ${i + 1} name" autocomplete="off" list="rlist" ${f === 'rf' ? 'readonly' : ''}><input type="text" inputmode="decimal" data-${f}="hcp" data-i="${i}" value="${esc(p.hcp)}" placeholder="–" aria-label="${esc(p.name || 'Player ' + (i + 1))} handicap"><input type="text" inputmode="numeric" data-${f}="strokes" data-i="${i}" value="${esc(p.strokes ?? '')}" placeholder="–" aria-label="${esc(p.name || 'Player ' + (i + 1))} strokes"><button class="x" data-a="${f === 'rf' ? 'noop' : 'delp'}" data-i="${i}" aria-label="Remove player" ${ps.length < 2 || f === 'rf' ? 'disabled' : ''}>×</button></div>`).join('')}</div>`;
 }
 function strokesTools(ps) {
-  const withH = ps.filter(hasHcp).length, any = ps.some(hasStrokes);
-  return `<p class="mute small" style="margin:8px 0 6px">Hcp is the course handicap. <b>Strokes</b> overrides it for net and skins: enter how many shots a player gets and they go on the hardest holes by hole handicap. Leave blank to use Hcp.</p>
-<div class="row">${withH > 1 ? '<button class="btn ghost" data-a="lowman">Strokes off the low man</button>' : ''}${any ? '<button class="btn ghost" data-a="clearstrokes">Clear strokes</button>' : ''}</div>`;
+  const typed = ps.some(p => p.sauto === false);
+  return `<p class="mute small" style="margin:8px 0 6px"><b>Strokes</b> are what count for net and skins. They're filled in from the handicaps, with everyone playing off the lowest: a 7 against a 5 gets 2 strokes, on the holes with hole handicap 1 and 2. Type over any number to change it.</p>
+${typed ? '<div class="row"><button class="btn ghost" data-a="lowman">Reset strokes from handicaps</button></div>' : ''}`;
 }
-const lowMan = ps => { const hs = ps.filter(hasHcp).map(p => Math.round(parseFloat(p.hcp))), lo = Math.min(...hs); ps.forEach(p => { p.strokes = hasHcp(p) ? String(Math.round(parseFloat(p.hcp)) - lo) : ''; }); };
+// Everyone plays off the lowest handicap in the group. Boxes the user typed over (sauto === false) are left alone.
+function autoStrokes(ps, all) {
+  const hs = ps.filter(hasHcp).map(p => Math.round(parseFloat(p.hcp)));
+  const lo = hs.length ? Math.min(...hs) : 0;
+  ps.forEach(p => { if (all) p.sauto = true; if (p.sauto === false) return; p.strokes = hasHcp(p) ? String(Math.round(parseFloat(p.hcp)) - lo) : ''; });
+}
+const lowMan = ps => autoStrokes(ps, true);
+function refreshStrokeBoxes(f, ps) { document.querySelectorAll(`[data-${f}="strokes"]`).forEach(el => { if (el !== document.activeElement) el.value = ps[+el.dataset.i].strokes ?? ''; }); }
 // Fill each player's handicap box from their index (official, else calculated) for this course and tee.
 function prefill(su) {
   const c = S.courses[su.courseId];
@@ -331,22 +339,22 @@ function prefill(su) {
     const ix = indexFor(pkey(p.name));
     if (ix) { p.hcp = String(courseHcp(ix.v, c, su.tee)); p.auto = true; p.ix = ix; } else p.ix = null;
   });
+  autoStrokes(su.players);
 }
 function hcpHint(su) {
   const xs = su.players.filter(p => p.ix && p.auto).map(p => `${esc(p.name)} ${p.ix.v.toFixed(1)}${p.ix.src === 'official' ? ' (official)' : ''} → ${esc(p.hcp)}`);
   return xs.length ? `<p class="mute small" style="margin:10px 0 0">Handicaps filled in from each player's index for this course: ${xs.join(' · ')}. Change any box to override.</p>` : '';
 }
-const skinSummary = k => [k.net ? 'Net scores' : 'Gross scores', k.carry ? 'carry-overs' : 'no carry-overs', k.birdie ? 'birdie bonus' : 'no birdie bonus', k.value ? '$' + String(k.value).replace(/[^0-9.]/g, '') + ' a skin' : ''].filter(Boolean).join(' · ');
+const skinSummary = k => [k.carry ? 'Ties carry over' : 'Ties: no skin', k.birdie ? 'birdie bonus' : 'no birdie bonus', 'extra skins: ' + (String(k.types).trim() || 'none')].join(' · ');
 function skinsPanel(k) {
   const seg = (key, a, b) => `<div class="seg" style="margin-bottom:14px"><button data-a="skset" data-k="${key}" data-v="1" aria-pressed="${!!k[key]}">${a}</button><button data-a="skset" data-k="${key}" data-v="0" aria-pressed="${!k[key]}">${b}</button></div>`;
   return `<section class="panel"><h3>Skins game</h3>${seg('on', 'Playing skins', 'No skins')}
-${k.on ? `<details id="skd" ${S.skinsOpen ? 'open' : ''}><summary>${esc(skinSummary(k))} · <span class="linkish">change</span></summary>
-<label class="f">Lowest score wins the hole using</label>${seg('net', 'Net scores', 'Gross scores')}
+${k.on ? `<label class="f" for="skv">Each skin is worth</label><div class="money"><span aria-hidden="true">$</span><input type="text" inputmode="decimal" id="skv" data-sk="value" value="${esc(k.value)}" placeholder="0" aria-label="Dollars per skin"></div>
+<p class="mute small" style="margin:6px 0 10px">Lowest score after strokes wins each hole. Every other player pays the winner this much per skin. Leave blank to play for skins without money.</p>
+<details id="skd" ${S.skinsOpen ? 'open' : ''}><summary>${esc(skinSummary(k))} · <span class="linkish">change</span></summary>
 <label class="f">When players tie a hole</label>${seg('carry', 'Skin carries over', 'Skin is dropped')}
 <label class="f">Birdie bonus (+1 skin for a birdie, +2 for an eagle)</label>${seg('birdie', 'On', 'Off')}
-<label class="f" for="skt">Extra skins you can add on any hole (comma separated)</label><input type="text" id="skt" data-sk="types" value="${esc(k.types)}" style="margin-bottom:14px">
-<label class="f" for="skv">Value of a skin, optional (each other player pays the winner)</label><input type="text" inputmode="decimal" id="skv" data-sk="value" value="${esc(k.value)}" placeholder="$ per skin"></details>
-${!k.net && S.setup && S.setup.players.some(hasStrokes) ? '<p class="mute small" style="margin:8px 0 0">Skins use gross scores, so strokes only affect net. Choose net scores under change to use them for skins.</p>' : ''}` : ''}</section>`;
+<label class="f" for="skt">Extra skins you can add on any hole (comma separated)</label><input type="text" id="skt" data-sk="types" value="${esc(k.types)}"></details>` : ''}</section>`;
 }
 function renderNear() {
   const el = document.getElementById('near'); if (!el) return;
@@ -478,12 +486,11 @@ const acts = {
   stset: b => { S.setup.stats = b.dataset.v === '1'; save('setup'); views.setup(); },
   rostertog: b => {
     const su = S.setup, k = b.dataset.k, i = su.players.findIndex(p => pkey(p.name) === k);
-    if (i >= 0) { if (su.players.length < 2) return toast('A round needs at least one player'); su.players.splice(i, 1); }
+    if (i >= 0) { if (su.players.length < 2) return toast('A round needs at least one player'); su.players.splice(i, 1); autoStrokes(su.players); }
     else { if (su.players.length >= 6) return toast('Up to 6 players'); const p = S.roster.find(x => x.key === k); su.players = su.players.filter(p => p.name.trim()); su.players.push({ name: p.name, hcp: '', strokes: '', auto: true }); prefill(su); }
     save('setup'); views.setup();
   },
   lowman: () => { const ps = S.round && location.hash === '#strokes' ? S.round.players : S.setup.players; lowMan(ps); if (S.round && location.hash === '#strokes') { S.round.updated = Date.now(); save('round'); views.strokes(); } else { save('setup'); views.setup(); } },
-  clearstrokes: () => { const ps = S.round && location.hash === '#strokes' ? S.round.players : S.setup.players; ps.forEach(p => { p.strokes = ''; }); if (S.round && location.hash === '#strokes') { save('round'); views.strokes(); } else { save('setup'); views.setup(); } },
   strokes: () => go('strokes'), noop: () => {},
   reopen(b) {
     if (S.round) return toast('Finish the round in progress first');
@@ -499,10 +506,10 @@ const acts = {
   fw: b => bump(+b.dataset.p, 'fw', v => { const x = b.dataset.v === '1'; return v === x ? null : x; }),
   players: () => go('players'), syncpage: () => go('sync'),
   addp: () => { S.setup.players.push({ name: '', hcp: '' }); save('setup'); views.setup(); const ins = app.querySelectorAll('[data-pf="name"]'); ins[ins.length - 1].focus(); },
-  delp: b => { S.setup.players.splice(+b.dataset.i, 1); save('setup'); views.setup(); },
+  delp: b => { S.setup.players.splice(+b.dataset.i, 1); autoStrokes(S.setup.players); save('setup'); views.setup(); },
   begin() {
     const su = S.setup, c = S.courses[su.courseId];
-    const players = su.players.map(p => ({ name: p.name.trim(), hcp: String(p.hcp ?? '').trim(), strokes: String(p.strokes ?? '').trim() })).filter(p => p.name);
+    const players = su.players.map(p => ({ name: p.name.trim(), hcp: String(p.hcp ?? '').trim(), strokes: String(p.strokes ?? '').trim(), sauto: p.sauto })).filter(p => p.name);
     if (!players.length) players.push({ name: 'Me', hcp: '' });
     const idx = spanIdx(c, su.span || spanOpts(c)[0].v);
     S.round = {
@@ -511,7 +518,7 @@ const acts = {
       players, s: players.map(() => idx.map(() => null)), p: players.map(() => idx.map(() => null)), cur: 0,
       bx: players.map(() => idx.map(() => [])), fw: players.map(() => idx.map(() => null)), stats: !!su.stats,
       rating: idx.length === 18 && c.rating && c.rating[su.tee || 'default'] ? Object.assign({}, c.rating[su.tee || 'default']) : null, updated: Date.now(),
-      skins: Object.assign({}, su.skins, { types: String(su.skins.types).split(',').map(t => t.trim()).filter(Boolean).slice(0, 8) }),
+      skins: Object.assign({}, su.skins, { net: true, types: String(su.skins.types).split(',').map(t => t.trim()).filter(Boolean).slice(0, 8) }),
     };
     if (!S.round.skins.types.length) S.round.skins.types = ['Bonus'];
     S.players = players.map(p => ({ name: p.name, hcp: p.hcp })); S.skinPrefs = su.skins; S.settings.stats = !!su.stats; save('skinPrefs', 'settings');
@@ -572,8 +579,19 @@ app.addEventListener('click', e => {
 });
 app.addEventListener('input', e => {
   const t = e.target;
-  if (t.dataset.pf && S.setup) { const p = S.setup.players[+t.dataset.i]; p[t.dataset.pf] = t.value; if (t.dataset.pf === 'hcp') p.auto = false; save('setup'); }
-  if (t.dataset.rf && S.round) { S.round.players[+t.dataset.i][t.dataset.rf] = t.value; S.round.updated = Date.now(); save('round'); }
+  if (t.dataset.pf && S.setup) {
+    const ps = S.setup.players, p = ps[+t.dataset.i]; p[t.dataset.pf] = t.value;
+    if (t.dataset.pf === 'hcp') { p.auto = false; autoStrokes(ps); refreshStrokeBoxes('pf', ps); }
+    if (t.dataset.pf === 'strokes') p.sauto = false;
+    save('setup');
+  }
+  if (t.dataset.rf && S.round) {
+    const ps = S.round.players, p = ps[+t.dataset.i]; p[t.dataset.rf] = t.value;
+    if (t.dataset.rf === 'hcp') { autoStrokes(ps); refreshStrokeBoxes('rf', ps); }
+    if (t.dataset.rf === 'strokes') p.sauto = false;
+    S.round.updated = Date.now(); save('round');
+  }
+  if (t.dataset.rk && S.round && S.round.skins) { S.round.skins[t.dataset.rk] = t.value; S.round.updated = Date.now(); save('round'); }
   if (t.dataset.sk && S.setup) { S.setup.skins[t.dataset.sk] = t.value; save('setup'); }
 });
 app.addEventListener('submit', async e => {
