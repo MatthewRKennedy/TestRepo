@@ -159,6 +159,15 @@ const ROAST_RULES = [
   '- 70 to 90 words, never more than 95. A text-to-speech voice reads it, so write plain spoken English: no stage directions, lists, emoji or headings. Say money like "twelve bucks" and use first names.'
 ].join('\n');
 
+const HOLE_RULES = [
+  'You write a quick roast of ONE golf hole that a group of golf buddies just played. It is read aloud in about 10 seconds. They asked for it uncensored, so:',
+  '- Swear freely. Be crude and savage. Religious jokes are fine.',
+  '- Go for the funniest thing on this hole (a blow-up, a three-putt, a lucky skin, a carry-over, a birdie nobody will shut up about) and name the guy. You do not need to mention everyone. Use the running totals only if they make the joke better.',
+  '- Aim everything at these guys and their golf. No slurs, and no jokes that attack people for race, ethnicity, nationality, sexuality, gender or disability.',
+  '- Stay in character as the narrator.',
+  '- 20 to 30 words, never more than 35. A text-to-speech voice reads it, so write plain spoken English: no stage directions or emoji. Say money like "twelve bucks".'
+].join('\n');
+
 function keyStatus_(props) { return { claude: !!props.getProperty('ANTHROPIC_API_KEY'), voice: !!props.getProperty('ELEVENLABS_API_KEY') }; }
 function setKeys_(props, req) {
   [['anthropicKey', 'ANTHROPIC_API_KEY'], ['elevenKey', 'ELEVENLABS_API_KEY']].forEach(function (k) {
@@ -177,17 +186,18 @@ function makeRecap_(req) {
   const facts = JSON.stringify(req.facts || {});
   if (facts.length > 30000 || !req.id) return { ok: false, error: 'bad round' };
   const narrId = NARRATORS[req.narrator] ? req.narrator : 'commentator', narr = NARRATORS[narrId];
-  const voiceKey = props.getProperty('ELEVENLABS_API_KEY'), model = props.getProperty('ELEVENLABS_MODEL') || 'eleven_v3';
+  const hole = req.kind === 'hole'; // a 10-second roast of one hole: not stored, voiced only if asked
+  const voiceKey = req.voice === false ? '' : props.getProperty('ELEVENLABS_API_KEY'), model = props.getProperty('ELEVENLABS_MODEL') || 'eleven_v3';
   const tags = voiceKey && model === 'eleven_v3'
-    ? '- You may use up to three audio tags in square brackets to steer the delivery, such as [laughs], [sighs], [whispers], [clears throat] or [shouting].'
+    ? '- You may use ' + (hole ? 'one audio tag' : 'up to three audio tags') + ' in square brackets to steer the delivery, such as [laughs], [sighs], [whispers], [clears throat] or [shouting].'
     : '- No square-bracket tags or sound effects.';
-  const text = writeRoast_(claudeKey, ROAST_RULES + '\n' + tags + '\nReply with only the words to be spoken.',
-    'Narrator: ' + narr.persona + '\n\nThe round, as JSON:\n' + facts + '\n\nWrite the roast.');
+  const text = writeRoast_(claudeKey, (hole ? HOLE_RULES : ROAST_RULES) + '\n' + tags + '\nReply with only the words to be spoken.',
+    'Narrator: ' + narr.persona + '\n\nThe ' + (hole ? 'hole' : 'round') + ', as JSON:\n' + facts + '\n\nWrite the roast.');
   if (text.error) return { ok: false, code: text.code || 'claude', error: text.error };
-  const out = { ok: true, narrator: narrId, text: text.text, audio: '', mime: '' };
+  const out = { ok: true, kind: hole ? 'hole' : 'round', narrator: narrId, text: text.text, audio: '', mime: '' };
   if (voiceKey) {
     const a = speak_(voiceKey, props, narrId, text.text, model);
-    if (a.b64) { out.audio = a.b64; out.mime = 'audio/mpeg'; storeAudio_(String(req.id), narrId, text.text, a.b64); }
+    if (a.b64) { out.audio = a.b64; out.mime = 'audio/mpeg'; if (!hole) storeAudio_(String(req.id), narrId, text.text, a.b64); }
     else out.voiceError = a.error;
   }
   return out;

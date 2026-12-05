@@ -144,6 +144,11 @@ async function cacheAudio(id, b64) {
   try { const c = await caches.open(RC.cacheName); await c.put(audioKey(id), new Response(blob, { headers: { 'content-type': 'audio/mpeg' } })); } catch (e) { RC.mem = RC.mem || {}; RC.mem[id] = blob; }
   return blob;
 }
+async function cachedBlob(key) {
+  if (RC.mem && RC.mem[key]) return RC.mem[key];
+  try { const c = await caches.open(RC.cacheName), hit = await c.match(audioKey(key)); if (hit) return await hit.blob(); } catch (e) { }
+  return null;
+}
 async function audioBlob(r) {
   if (RC.mem && RC.mem[r.id]) return RC.mem[r.id];
   try { const c = await caches.open(RC.cacheName), hit = await c.match(audioKey(r.id)); if (hit) return await hit.blob(); } catch (e) { }
@@ -151,28 +156,31 @@ async function audioBlob(r) {
   try { const j = await sheetApi(S.sync.url, S.sync.key, { action: 'recapaudio', admin: S.sync.admin || undefined, id: r.id }, 60000); return j.audio ? await cacheAudio(r.id, j.audio) : null; }
   catch (e) { return null; }
 }
+const refreshKey = key => String(key).includes('~h') ? holeBarRefresh() : recapRefresh(key);
 function stopRecap() {
   if (RC.audio) { RC.audio.pause(); RC.audio = null; }
   if (window.speechSynthesis) speechSynthesis.cancel();
-  const was = RC.playing; RC.playing = null; if (was) recapRefresh(was);
+  const was = RC.playing; RC.playing = null; if (was) refreshKey(was);
 }
-async function playRecap(r) {
-  if (RC.playing === r.id) return stopRecap();
-  stopRecap(); RC.playing = r.id; RC.loading = r.id; recapRefresh(r.id);
-  const blob = await audioBlob(r); RC.loading = null;
-  if (RC.playing !== r.id) return;
-  const done = () => { if (RC.playing === r.id) { RC.playing = null; RC.audio = null; recapRefresh(r.id); } };
+const playRecap = r => playClip(r.id, r.recap, () => audioBlob(r));
+// Play a roast: its MP3 if there is one, otherwise the phone reads the text. Tapping again stops it.
+async function playClip(key, rec, getBlob) {
+  if (RC.playing === key) return stopRecap();
+  stopRecap(); RC.playing = key; RC.loading = key; refreshKey(key);
+  const blob = rec.audio ? await getBlob() : null; RC.loading = null;
+  if (RC.playing !== key) return;
+  const done = () => { if (RC.playing === key) { RC.playing = null; RC.audio = null; refreshKey(key); } };
   if (blob) {
     const a = RC.audio = new Audio(URL.createObjectURL(blob));
     a.onended = done;
-    a.onerror = () => { if (RC.audio === a) { RC.audio = null; speakRecap(r, done); } }; // unplayable file: the phone reads it instead
-    try { await a.play(); } catch (e) { if (e.name === 'NotAllowedError') { done(); toast('Tap Listen again to play'); } }
-  } else speakRecap(r, done);
-  recapRefresh(r.id);
+    a.onerror = () => { if (RC.audio === a) { RC.audio = null; speakText(rec, done); } }; // unplayable file: the phone reads it instead
+    try { await a.play(); } catch (e) { if (e.name === 'NotAllowedError') { done(); toast('Tap again to play'); } }
+  } else speakText(rec, done);
+  refreshKey(key);
 }
-function speakRecap(r, done) {
+function speakText(rec, done) {
   if (!window.speechSynthesis) { done(); return toast('This phone can\'t read text aloud'); }
-  const n = NARRATORS[r.recap.narrator] || NARRATORS.commentator, u = new SpeechSynthesisUtterance(r.recap.text.replace(/\[[^\]]{1,30}\]\s*/g, ''));
+  const n = NARRATORS[rec.narrator] || NARRATORS.commentator, u = new SpeechSynthesisUtterance(rec.text.replace(/\[[^\]]{1,30}\]\s*/g, ''));
   const v = speechSynthesis.getVoices().filter(x => x.lang && x.lang.replace('_', '-').startsWith(n.lang));
   if (v.length) u.voice = v[0];
   u.lang = n.lang; u.rate = n.rate; u.pitch = n.pitch; u.onend = done; u.onerror = done;
@@ -188,6 +196,79 @@ async function shareRecap(r) {
   if (file) { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); toast('Roast saved to Downloads'); }
   else { try { await navigator.clipboard.writeText(text); toast('Roast copied'); } catch (e) { toast('Could not share the roast'); } }
 }
+
+/* ---------- 10-second hole roasts ---------- */
+// S.settings.holeRoast: 'ai' (AI voice when the keys are saved), 'phone' (AI-written, phone's voice), 'off'
+const holeMode = () => S.settings.holeRoast || 'ai';
+const holeKey = (r, i) => r.id + '~h' + i;
+function holeFacts(r, i) {
+  const h = r.holes[i], SK = skinsOn(r) ? skinsCalc(r) : null, hs = SK && SK.hole[i];
+  const f = { hole: h.n, par: h.par, handicap: h.hcp, holes_left: r.holes.length - i - 1,
+    scores: r.players.map((p, pi) => {
+      const v = r.s[pi][i], x = holeStats(r, pi, i), o = { name: p.name, score: v, result: v == null ? 'no score' : scoreName(v, h.par) };
+      const rc = recv(r, pi)[i]; if (rc) o.strokes_received_here = rc;
+      if (r.stats && x.putts != null) o.putts = x.putts;
+      if (r.stats && x.fw != null) o.fairway = x.fw ? 'hit' : 'missed';
+      return o;
+    }),
+    running_totals: r.players.map((p, pi) => { const t = totals(r, pi, 0, i + 1), o = { name: p.name, to_par: t.toPar, thru: t.thru }; if (SK) { o.skins = SK.total[pi]; if (SK.money) o.money = SK.money[pi]; } return o; }) };
+  if (SK) {
+    f.skin = hs.st === 'won' ? `${r.players[hs.p].name} won ${sk(hs.worth)}${hs.carried ? ` (${hs.carried} carried in)` : ''}` : hs.st === 'tie' ? (r.skins.carry ? `tied, ${sk(hs.worth)} now riding on the next hole` : 'tied, no skin') : 'not decided';
+    const bonus = r.players.flatMap((p, pi) => SK.tags[pi].filter(x => x.n === h.n).map(x => `${p.name}: ${x.t}`));
+    if (bonus.length) f.bonus_skins = bonus;
+  }
+  return f;
+}
+const HOLE_OPEN = {
+  commentator: n => `And so, the ${nth(n)}.`, shockjock: n => `Hole ${n}, people!`, trailer: n => `Hole ${n}. No hope.`,
+  sergeant: n => `Hole ${n}, maggots.`, preacher: n => `Hole ${n}, brothers.`,
+};
+function localHoleQuip(f, narr) {
+  const sc = f.scores.filter(x => x.score != null).map(x => Object.assign({ d: x.score - f.par }, x)), lines = [];
+  const worst = sc.slice().sort((a, b) => b.d - a.d)[0], best = sc.slice().sort((a, b) => a.d - b.d)[0];
+  if (worst && worst.d >= 2) lines.push(`${worst.name} made a ${worst.score} on a par ${f.par}. ${pickOne(['Jesus wept.', 'Somebody take his fucking clubs away.', 'That is not a score, that is a cry for help.', 'Even his ball wanted to quit.'])}`);
+  const tp = sc.find(x => x.putts >= 3);
+  if (tp && lines.length < 2) lines.push(`${tp.name} three-putted. The hole was right fucking there.`);
+  if (best && best.d <= -1 && lines.length < 2) lines.push(`${best.name} birdied it, and now we will never hear the end of it.`);
+  if (f.skin && /won/.test(f.skin) && lines.length < 2) { const w = f.skin.split(' won ')[0]; lines.push(`${w} takes ${f.skin.split(' won ')[1].replace(/ \(.*/, '')}. Lucky bastard.`); }
+  if (f.skin && /riding/.test(f.skin) && lines.length < 2) lines.push(`Nobody won shit. ${f.skin.split(', ')[1].replace(' now riding on the next hole', '')} ride to the next hole.`);
+  if (!lines.length) lines.push(pickOne(['Pars and bogeys all round. Riveting stuff, truly.', 'Nothing happened. Like your love lives.']));
+  return [(HOLE_OPEN[narr] || HOLE_OPEN.commentator)(f.hole), ...lines.slice(0, 2)].join(' ');
+}
+// Called when the scorer moves off a hole. Runs in the background; never holds up scoring.
+function holeLeft(r, i) {
+  if (!r || holeMode() === 'off' || i < 0 || i >= r.holes.length - 1 || !holeDone(r, i)) return;
+  if ((r.hr && r.hr[i]) || RC.busy[holeKey(r, i)]) return;
+  makeHoleRoast(r, i);
+}
+async function makeHoleRoast(r, i) {
+  const key = holeKey(r, i), narr = r.hn || (r.hn = pickNarrator()), f = holeFacts(r, i);
+  RC.busy[key] = narr; holeBarRefresh();
+  let rec = null;
+  if (S.sync.url && S.sync.admin && navigator.onLine !== false) {
+    try {
+      const j = await sheetApi(S.sync.url, S.sync.key, { action: 'recap', kind: 'hole', admin: S.sync.admin, id: key, narrator: narr, voice: holeMode() === 'ai', facts: f }, 90000);
+      rec = { text: j.text, narrator: j.narrator, ai: true, audio: !!j.audio };
+      if (j.audio) await cacheAudio(key, j.audio);
+    } catch (e) { /* no signal or no key: the joke book covers it, quietly */ }
+  }
+  if (!rec) rec = { text: localHoleQuip(f, narr), narrator: narr, ai: false, audio: false };
+  delete RC.busy[key];
+  const live = S.round && S.round.id === r.id ? S.round : S.rounds.find(x => x.id === r.id);
+  if (!live) return;
+  (live.hr = live.hr || {})[i] = rec;
+  save(live === S.round ? 'round' : 'rounds'); holeBarRefresh();
+}
+// The small button on the hole screen for the hole just played.
+function holeBar(r) {
+  const j = r.cur - 1; if (j < 0 || holeMode() === 'off') return '';
+  const key = holeKey(r, j), n = r.holes[j].n, rec = r.hr && r.hr[j];
+  if (RC.busy[key]) return `<div class="hrbar wait"><span class="spin"></span>Hole ${n} roast coming…</div>`;
+  if (!rec) return '';
+  const lab = RC.loading === key ? 'Loading…' : RC.playing === key ? '■ Stop' : `▶ Play hole ${n} roast`;
+  return `<button class="hrbar" data-a="hplay" data-i="${j}" aria-pressed="${RC.playing === key}">${lab}<span class="xtag">Explicit</span></button>`;
+}
+function holeBarRefresh() { const el = document.getElementById('hrbar'); if (el && S.round && location.hash === '#hole') el.innerHTML = holeBar(S.round); }
 
 /* ---------- on the scorecard ---------- */
 function recapPanel(r) {
@@ -210,6 +291,7 @@ function recapRefresh(id) {
   if (el && r) el.outerHTML = recapPanel(r);
 }
 const recapActs = {
+  hplay: b => { const r = S.round, i = +b.dataset.i, rec = r && r.hr && r.hr[i]; if (rec) playClip(holeKey(r, i), rec, () => cachedBlob(holeKey(r, i))); },
   rplay: b => { const r = S.rounds.find(x => x.id === b.dataset.id); if (r && r.recap) playRecap(r); },
   rshare: b => { const r = S.rounds.find(x => x.id === b.dataset.id); if (r && r.recap) shareRecap(r); },
   async ragain(b) {

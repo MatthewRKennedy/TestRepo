@@ -258,3 +258,11 @@ code{font-size:14px;background:var(--soft);padding:1px 5px;border-radius:5px;ove
 .xtag{font:700 11px/1 var(--num);letter-spacing:.06em;text-transform:uppercase;border:1.5px solid currentColor;border-radius:4px;padding:3px 5px;color:var(--mute)}
 .recap .row{margin-top:10px}
 .recap .rtext{font-size:16px;line-height:1.55;margin:8px 0 0}
+
+#hrbar:empty{display:none}
+.hrbar{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;margin:0 0 10px;padding:6px 14px;border-radius:14px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:16px;font-weight:600;text-align:left}
+button.hrbar{cursor:pointer}
+button.hrbar .xtag{margin-left:auto}
+button.hrbar[aria-pressed="true"]{background:var(--turf);border-color:var(--turf);color:#fff}
+button.hrbar[aria-pressed="true"] .xtag{color:#fff}
+.hrbar.wait{color:var(--mute);font-weight:500}

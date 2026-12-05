@@ -37,7 +37,7 @@ function gpsHole(r, fix) {
   if (i === GPS.last) GPS.seen++; else { GPS.last = i; GPS.seen = 1; }
   if (GPS.seen < 2 || i < 0 || i === r.cur) { if (i === r.cur && GPS.offer >= 0) { GPS.offer = -1; renderGpsBar(); } return; }
   if (holeDone(r, r.cur) && !holeDone(r, i)) {
-    r.cur = i; save('round'); GPS.offer = -1; views.hole(); window.scrollTo(0, 0); toast(`GPS: you're on hole ${r.holes[i].n}`);
+    holeLeft(r, r.cur); r.cur = i; save('round'); GPS.offer = -1; views.hole(); window.scrollTo(0, 0); toast(`GPS: you're on hole ${r.holes[i].n}`);
     return;
   }
   if (i !== GPS.dismissed && GPS.offer !== i) { GPS.offer = i; renderGpsBar(); }
@@ -138,6 +138,7 @@ const views = {
 <section class="panel"><h3>Settings</h3>
 <label class="f">Distances</label><div class="seg" style="margin-bottom:12px"><button data-a="units" data-v="yd" aria-pressed="${S.settings.units === 'yd'}">Yards</button><button data-a="units" data-v="m" aria-pressed="${S.settings.units === 'm'}">Metres</button></div>
 ${canEdit() ? `<label class="f">Roast recap after each round (explicit)</label><div class="seg" style="margin-bottom:12px"><button data-a="roast" data-v="1" aria-pressed="${roastOn()}">On</button><button data-a="roast" data-v="0" aria-pressed="${!roastOn()}">Off</button></div>` : ''}
+${canEdit() ? `<label class="f">10-second roast of each hole</label><div class="seg" style="margin-bottom:12px">${[['ai', 'AI voice'], ['phone', 'Phone voice'], ['off', 'Off']].map(([v, l]) => `<button data-a="hroast" data-v="${v}" aria-pressed="${holeMode() === v}">${l}</button>`).join('')}</div>` : ''}
 <label class="f">Keep the screen on during a round</label><div class="seg"><button data-a="awake" data-v="1" aria-pressed="${S.settings.awake !== false}">On</button><button data-a="awake" data-v="0" aria-pressed="${S.settings.awake === false}">Off</button></div></section>
 ${installEvt ? '<button class="btn dark big" data-a="install" style="margin-bottom:12px">Install app on this phone</button>' : ''}
 <p class="foot">${standalone() ? 'Your rounds are saved on this phone.' : 'Add this app to your home screen: in Chrome tap ⋮ → Add to home screen → Install; in Samsung Internet tap ≡ → Add page to → Home screen; on iPhone use Safari → Share → Add to Home Screen. Your rounds are saved on this phone.'}</p></div>`;
@@ -196,7 +197,7 @@ ${r.stats ? statRow(r, pi, i, pv) : ''}${skr}</div>`;
     }).join('');
     app.innerHTML = `<div class="holev" id="hv">
 <div class="hh"><div class="num"><small>HOLE</small>${h.n}</div><div class="facts"><span><small>Par</small>${h.par}</span>${h.len ? `<span><small>${unit() === 'm' ? 'Metres' : 'Yards'}</small>${conv(h.len)}</span>` : ''}<span><small>Hcp</small>${h.hcp ?? '–'}</span></div><button class="icon" data-a="edit">Edit</button></div>
-<div id="gpsbar"></div>
+<div id="gpsbar"></div><div id="hrbar">${holeBar(r)}</div>
 ${hasMap ? `<div class="map ${r.players.length > 2 ? 'compact' : ''}" id="map">${holeSVG(ch, lastFix)}<div class="dist" id="dist"><small>Waiting for GPS…</small></div></div>` : `<div class="nomap mute">No map of this hole yet, so no GPS yardage. Scoring works as normal.</div>`}
 ${SK ? `<div class="skbar">${skinStatus(r, SK, i)}</div>` : ''}
 ${rows}
@@ -430,6 +431,7 @@ function swipe(el) {
 function moveHole(d) {
   const r = S.round, n = r.cur + d;
   if (n < 0) return;
+  holeLeft(r, r.cur);
   if (n >= r.holes.length) return go('card');
   r.cur = n; save('round'); views.hole(); window.scrollTo(0, 0);
 }
@@ -504,10 +506,11 @@ const acts = {
     ['bx', 'fw', 'p'].forEach(k => { r[k] = r[k] || r.players.map(() => r.holes.map(() => k === 'bx' ? [] : null)); });
     save('rounds', 'round'); toast('Round reopened. Fix scores, then Finish & save.'); go('card');
   },
+  hroast: b => { S.settings.holeRoast = b.dataset.v; save('settings'); route(); },
   roast: b => { S.settings.roast = b.dataset.v === '1'; save('settings'); route(); },
   awake: b => { S.settings.awake = b.dataset.v === '1'; save('settings'); route(); },
   rosteradd: b => { const p = S.roster.find(x => x.key === b.dataset.k); if (!p || S.setup.players.length >= 6) return; S.setup.players.push({ name: p.name, hcp: '', auto: true }); prefill(S.setup); save('setup'); views.setup(); },
-  gohole: b => { S.round.cur = +b.dataset.i; GPS.offer = -1; save('round'); views.hole(); window.scrollTo(0, 0); },
+  gohole: b => { holeLeft(S.round, S.round.cur); S.round.cur = +b.dataset.i; GPS.offer = -1; save('round'); views.hole(); window.scrollTo(0, 0); },
   nogo: b => { GPS.dismissed = +b.dataset.i; GPS.offer = -1; renderGpsBar(); },
   fw: b => bump(+b.dataset.p, 'fw', v => { const x = b.dataset.v === '1'; return v === x ? null : x; }),
   players: () => go('players'), syncpage: () => go('sync'),
@@ -549,7 +552,7 @@ const acts = {
     const r = S.round; r.bx[+b.dataset.p][r.cur].splice(+b.dataset.b, 1); save('round');
     const y = window.scrollY; views.hole(); window.scrollTo(0, y);
   },
-  jump: b => { S.round.cur = +b.dataset.i; save('round'); go('hole'); },
+  jump: b => { holeLeft(S.round, S.round.cur); S.round.cur = +b.dataset.i; save('round'); go('hole'); },
   finish: () => finishRound(),
   share: b => { const r = b.dataset.id ? S.rounds.find(x => x.id === b.dataset.id) : S.round; shareRound(r); },
   async delround(b) {
@@ -580,7 +583,7 @@ async function shareTextOnly(text) {
 }
 
 // actions that change the group's data; refused on a view-only phone
-const EDIT_ACTS = new Set(['start', 'recent', 'manual', 'near', 'res', 'reopen', 'delround', 'begin', 'ragain', 'roast']);
+const EDIT_ACTS = new Set(['start', 'recent', 'manual', 'near', 'res', 'reopen', 'delround', 'begin', 'ragain', 'roast', 'hroast']);
 app.addEventListener('click', e => {
   const b = e.target.closest('[data-a]'); if (!b || b.disabled) return;
   const f = acts[b.dataset.a]; if (!f) return;
