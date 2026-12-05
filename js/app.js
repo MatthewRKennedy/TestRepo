@@ -100,7 +100,7 @@ function showDist(ch, fix, err) {
 /* ---------- router ---------- */
 const go = h => { if (location.hash === '#' + h) route(); else location.hash = h; };
 function route() {
-  stopWatch(); keepAwake(false);
+  stopWatch(); keepAwake(false); if (RC.playing) stopRecap();
   const h = location.hash.slice(1) || 'home';
   const i = h.indexOf('-'), v = i < 0 ? h : h.slice(0, i), arg = i < 0 ? '' : decodeURIComponent(h.slice(i + 1));
   if (!canEdit() && (['find', 'setup'].includes(v) || (v === 'edit' && !S.round))) { toast(VIEW_ONLY); location.replace('#home'); return route(); }
@@ -137,6 +137,7 @@ const views = {
 <li><button class="item" data-a="syncpage"><span class="grow"><b>Shared history (Google Sheet)</b><span class="mute small">${esc(sy)}${waiting()}</span></span><span aria-hidden="true">›</span></button></li></ul>
 <section class="panel"><h3>Settings</h3>
 <label class="f">Distances</label><div class="seg" style="margin-bottom:12px"><button data-a="units" data-v="yd" aria-pressed="${S.settings.units === 'yd'}">Yards</button><button data-a="units" data-v="m" aria-pressed="${S.settings.units === 'm'}">Metres</button></div>
+${canEdit() ? `<label class="f">Roast recap after each round (explicit)</label><div class="seg" style="margin-bottom:12px"><button data-a="roast" data-v="1" aria-pressed="${roastOn()}">On</button><button data-a="roast" data-v="0" aria-pressed="${!roastOn()}">Off</button></div>` : ''}
 <label class="f">Keep the screen on during a round</label><div class="seg"><button data-a="awake" data-v="1" aria-pressed="${S.settings.awake !== false}">On</button><button data-a="awake" data-v="0" aria-pressed="${S.settings.awake === false}">Off</button></div></section>
 ${installEvt ? '<button class="btn dark big" data-a="install" style="margin-bottom:12px">Install app on this phone</button>' : ''}
 <p class="foot">${standalone() ? 'Your rounds are saved on this phone.' : 'Add this app to your home screen: in Chrome tap ⋮ → Add to home screen → Install; in Samsung Internet tap ≡ → Add page to → Home screen; on iPhone use Safari → Share → Add to Home Screen. Your rounds are saved on this phone.'}</p></div>`;
@@ -241,7 +242,7 @@ ${hasNet(p) && x.thru ? `<div class="kv"><span>Net${hasStrokes(p) ? ' (' + esc(p
 ${r.stats ? (st => `<div class="kv"><span>Putts</span><b>${st.pHoles ? st.putts : '–'}</b></div><div class="kv"><span>Fairways</span><b>${st.firN ? st.fir + '/' + st.firN : '–'}</b></div><div class="kv"><span>Greens</span><b>${st.girN ? st.gir + '/' + st.girN : '–'}</b></div>`)(statTotals(r, pi)) : ''}${(d => d != null ? `<div class="kv"><span>Differential</span><b>${d.toFixed(1)}</b></div>` : '')(differential(r, pi))}</div>`;
     }).join('');
     app.innerHTML = `<div class="wrap"><p class="mute small">${esc(fmtDate(r.date))}${r.tee && r.tee !== 'default' ? ' · ' + esc(teeName(r.tee)) + ' tees' : ''}</p><h1>${esc(r.courseName)}</h1>
-<div class="sum">${sums}</div><div class="scroll">${t}</div>
+${past ? recapPanel(r) : ''}<div class="sum">${sums}</div><div class="scroll">${t}</div>
 <p class="mute small legendline">${skinsOn(r) ? 'Shaded score = won the skin on that hole (in that player\'s colour); → = tied, skin carried. ' : ''}${r.players.some(hasNet) ? '• = handicap stroke on that hole. ' : ''}Circle = birdie or better, square = bogey or worse.</p>${skinsOn(r) ? skinsCard(r, past) : ''}
 ${past ? `<div class="row"><button class="btn dark" data-a="share" data-id="${esc(r.id)}">Share scores</button>${canEdit() ? `<button class="btn" data-a="reopen" data-id="${esc(r.id)}">Edit scores</button><button class="btn danger" data-a="delround" data-id="${esc(r.id)}">Delete round</button>` : ''}</div>`
       : `<div class="row"><button class="btn" data-a="resume">Back to hole ${r.holes[r.cur].n}</button><button class="btn" data-a="strokes">Strokes &amp; skin value</button><button class="btn dark" data-a="share">Share scores</button></div><div style="height:10px"></div><button class="btn pri big" data-a="finish">Finish &amp; save round</button>`}</div>`;
@@ -461,6 +462,7 @@ async function finishRound() {
   if (!S.outbox.includes(r.id)) S.outbox.push(r.id);
   save('rounds', 'round', 'outbox');
   toast('Round saved'); go('card-' + r.id); syncNow(true);
+  if (roastOn() && canEdit() && !r.recap) setTimeout(() => makeRecap(r, true), 300);
 }
 
 /* ---------- actions ---------- */
@@ -502,6 +504,7 @@ const acts = {
     ['bx', 'fw', 'p'].forEach(k => { r[k] = r[k] || r.players.map(() => r.holes.map(() => k === 'bx' ? [] : null)); });
     save('rounds', 'round'); toast('Round reopened. Fix scores, then Finish & save.'); go('card');
   },
+  roast: b => { S.settings.roast = b.dataset.v === '1'; save('settings'); route(); },
   awake: b => { S.settings.awake = b.dataset.v === '1'; save('settings'); route(); },
   rosteradd: b => { const p = S.roster.find(x => x.key === b.dataset.k); if (!p || S.setup.players.length >= 6) return; S.setup.players.push({ name: p.name, hcp: '', auto: true }); prefill(S.setup); save('setup'); views.setup(); },
   gohole: b => { S.round.cur = +b.dataset.i; GPS.offer = -1; save('round'); views.hole(); window.scrollTo(0, 0); },
@@ -577,7 +580,7 @@ async function shareTextOnly(text) {
 }
 
 // actions that change the group's data; refused on a view-only phone
-const EDIT_ACTS = new Set(['start', 'recent', 'manual', 'near', 'res', 'reopen', 'delround', 'begin']);
+const EDIT_ACTS = new Set(['start', 'recent', 'manual', 'near', 'res', 'reopen', 'delround', 'begin', 'ragain', 'roast']);
 app.addEventListener('click', e => {
   const b = e.target.closest('[data-a]'); if (!b || b.disabled) return;
   const f = acts[b.dataset.a]; if (!f) return;
@@ -643,7 +646,7 @@ acts.install = async () => { if (!installEvt) return; installEvt.prompt(); try {
 if ('serviceWorker' in navigator && location.protocol === 'https:') addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 Object.assign(views, statViews, syncViews);
-Object.assign(acts, statActs, syncActs);
+Object.assign(acts, statActs, syncActs, recapActs);
 sortRounds(); rosterSync();
 addEventListener('online', () => syncNow(true));
 route();

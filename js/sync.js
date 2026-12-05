@@ -3,9 +3,9 @@
    One phone keeps score; finished rounds upload, and every phone pulls the whole group's history. */
 
 const ago = t => { if (!t) return 'never'; const s = (Date.now() - t) / 1000; return s < 60 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' days ago'; };
-async function sheetApi(url, key, body) {
+async function sheetApi(url, key, body, ms = 45000) {
   if (navigator.onLine === false) throw new Error('offline');
-  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 45000);
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
   try {
     // text/plain keeps this a "simple" request, which Apps Script accepts from any site
     const r = await fetch(url, { method: 'POST', body: JSON.stringify(Object.assign({ key }, body)), signal: ac.signal, redirect: 'follow' });
@@ -44,6 +44,7 @@ function syncNow(force) {
     try {
       const j = await sheetApi(S.sync.url, S.sync.key, { action: 'sync', admin: admin || undefined, rounds, courses, players, deletes: sentD });
       if (admin && j.viewKey) S.sync.key = j.viewKey;
+      if (j.recapKeys) S.sync.recapKeys = j.recapKeys;
       S.outbox = S.outbox.filter(id => !sentR.includes(id)); S.delbox = S.delbox.filter(id => !sentD.includes(id));
       courses.forEach(x => { S.courses[x.id].pushed = x.updated; });
       players.forEach(x => { const p = S.roster.find(q => q.key === x.key); if (p) p.pushed = x.updated; });
@@ -100,12 +101,26 @@ const SETUP_STEPS = `<ol class="steps">
 <li>In the sheet choose <b>Extensions → Apps Script</b>. Delete the code that's there and paste in the scorecard script: <button class="btn" data-a="copyscript" type="button">Copy the script</button> <span class="mute small">(also in the app's files as <code>google-sheet/Code.gs</code>)</span></li>
 <li>Near the top of the script, change <code>change-this-passphrase</code> to a passphrase for your group (everyone uses it to view), and <code>change-this-admin-password</code> to your own admin password (for keeping score and making changes). Then save.</li>
 <li>Click <b>Deploy → New deployment</b>, choose type <b>Web app</b>, set <i>Execute as</i> <b>Me</b> and <i>Who has access</i> <b>Anyone</b>, then <b>Deploy</b>. Allow the permissions Google asks for.</li>
+<li>Updating the script later? Paste the new version, then <b>Deploy → Manage deployments → Edit → Version: New version → Deploy</b> so the address stays the same.</li>
 <li>Copy the <b>Web app URL</b> it shows and paste it below with the passphrase and your admin password.</li></ol>`;
+function roastKeysForm() {
+  const k = S.sync.recapKeys || {}, st = on => on ? '<b>saved</b>' : 'not set';
+  return `<p class="mute small">The roast after each round is written by Claude and read aloud by an ElevenLabs voice. Each key is saved in your Google Sheet's script, never on the phones. Without them you get the built-in joke book and the phone's own voice.</p>
+<form id="keysf"><label class="f" for="ak">Anthropic API key (${st(k.claude)}): from <b>console.anthropic.com</b> → API keys. About 3¢ a roast.</label><input type="password" id="ak" autocomplete="off" placeholder="${k.claude ? 'Leave blank to keep the saved key' : 'sk-ant-…'}" style="margin-bottom:10px">
+<label class="f" for="ek">ElevenLabs API key (${st(k.voice)}): from <b>elevenlabs.io</b> → Developers → API keys. The free plan covers a few roasts a month.</label><input type="password" id="ek" autocomplete="off" placeholder="${k.voice ? 'Leave blank to keep the saved key' : 'Paste the key'}" style="margin-bottom:10px">
+<div class="row"><button class="btn pri">Save keys</button>${k.claude || k.voice ? '<button class="btn danger" type="button" data-a="clearkeys">Remove both</button>' : ''}</div></form>`;
+}
+async function saveKeys(body, done) {
+  toast('Saving…');
+  try { const j = await sheetApi(S.sync.url, S.sync.key, Object.assign({ action: 'setkeys', admin: S.sync.admin }, body)); S.sync.recapKeys = j.recapKeys; save('sync'); toast(done); go('sync'); }
+  catch (e) { toast(e.message === 'bad request' || /not the scorecard script/.test(e.message) ? 'Update the Google Sheet script to the latest version first (see the steps below)' : 'Not saved: ' + e.message); }
+}
 function adminPanel() {
   if (!S.sync.admin) return `<section class="panel"><h3>Admin sign-in</h3><p class="mute">This phone is <b>view-only</b>: it shows all the group's rounds, handicaps and trends. To keep score or change anything, sign in with the admin password.</p>
 <form id="admf" class="search" style="margin:0"><input type="password" id="adp" placeholder="Admin password" aria-label="Admin password" autocomplete="current-password"><button class="btn dark">Sign in</button></form></section>`;
   return `<section class="panel"><h3>Admin</h3><p class="mute">This phone is signed in as admin: it can keep score, edit and delete rounds, and change players, handicaps and courses. Everyone who joins with the invite link can only view.</p>
 <button class="btn" data-a="adminout">Sign out of admin on this phone</button>
+<details ${S.sync.recapKeys && !S.sync.recapKeys.claude ? 'open' : ''}><summary>Round roast keys</summary>${roastKeysForm()}</details>
 <details><summary>Change admin password</summary><form id="admpw"><label class="f" for="np1">New admin password</label><input type="password" id="np1" autocomplete="new-password" style="margin-bottom:10px">
 <label class="f" for="np2">Type it again</label><input type="password" id="np2" autocomplete="new-password" style="margin-bottom:10px">
 <p class="mute small" style="margin:0 0 10px">Any other phone signed in as admin is signed out and needs the new password.</p><button class="btn pri">Change password</button></form></details>
@@ -186,6 +201,7 @@ const syncActs = {
     Object.assign(S.sync, { url: '', key: '', admin: '', last: 0, err: '', sheet: '' }); S.rounds.forEach(r => { delete r.synced; }); save('sync', 'rounds'); go('sync');
   },
   dojoin: b => connect(b.dataset.u, b.dataset.k),
+  async clearkeys() { if (await ask('Remove both roast keys from the Google Sheet script?', 'Remove')) saveKeys({ anthropicKey: '', elevenKey: '' }, 'Keys removed'); },
   async adminout() {
     if (!await ask('Sign out of admin on this phone? It stays connected, view-only.', 'Sign out')) return;
     S.sync.admin = ''; save('sync'); go('sync');
@@ -194,6 +210,13 @@ const syncActs = {
 document.addEventListener('submit', e => {
   const id = e.target.id, val = x => document.getElementById(x).value;
   if (id === 'syncf') { e.preventDefault(); connect(val('su'), val('sk'), val('sa') || S.sync.admin); }
+  if (id === 'keysf') {
+    e.preventDefault(); const a = val('ak').trim(), k = val('ek').trim(), body = {};
+    if (a) { if (!/^sk-ant-/.test(a)) return toast('Anthropic keys start with sk-ant-'); body.anthropicKey = a; }
+    if (k) body.elevenKey = k;
+    if (!a && !k) return toast('Paste at least one key');
+    saveKeys(body, 'Keys saved. Your next round gets a roast.');
+  }
   if (id === 'admf') { e.preventDefault(); adminSignIn(val('adp')); }
   if (id === 'admpw') {
     e.preventDefault(); const a = val('np1').trim();

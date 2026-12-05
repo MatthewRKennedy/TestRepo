@@ -252,3 +252,9 @@ code{font-size:14px;background:var(--soft);padding:1px 5px;border-radius:5px;ove
 .money{display:flex;align-items:center;gap:6px;max-width:160px}
 .money span{font:700 26px var(--num)}
 .money input{font:700 22px var(--num);text-align:left}
+
+.recap .rh{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.recap .rh h2{margin:0}
+.xtag{font:700 11px/1 var(--num);letter-spacing:.06em;text-transform:uppercase;border:1.5px solid currentColor;border-radius:4px;padding:3px 5px;color:var(--mute)}
+.recap .row{margin-top:10px}
+.recap .rtext{font-size:16px;line-height:1.55;margin:8px 0 0}

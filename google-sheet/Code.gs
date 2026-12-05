@@ -9,6 +9,11 @@
  *   Group passphrase – everyone in the group: view all rounds, handicaps and trends (it's in the invite link).
  *   Admin password   – keep score and change anything: save, edit or delete rounds, players, handicaps, courses.
  * Both can be changed later from the app (Shared history → Admin), signed in as admin.
+ * Round roast (optional): an AI-written, uncensored 30-second recap after each round. The admin saves an
+ * Anthropic API key (writes it) and an ElevenLabs API key (reads it aloud) from the app: Shared history → Admin.
+ * They are kept in this script's properties and never sent back to any phone.
+ * After pasting a new version of this script: Deploy → Manage deployments → Edit (pencil) → Version: New version → Deploy,
+ * so the Web app URL stays the same. Google asks once to allow "connect to an external service" for the roast.
  * Forgot the admin password? In Apps Script open Project Settings → Script properties and delete
  * "adminHash"; the ADMIN_PASSWORD written below works again.
  *
@@ -50,6 +55,12 @@ function handle_(req) {
     if (hash_(String(req.admin)) !== adminHash) { cache.put('adminFails', String(fails + 1), 900); return { ok: false, code: 'badadmin', error: 'wrong admin password' }; }
     admin = true;
   } else if (String(req.key) !== viewKey) return { ok: false, code: 'badkey', error: 'wrong group passphrase' };
+  // the roast: listening is for everyone, making one or saving keys is admin-only
+  if (req.action === 'recapaudio') return recapAudio_(req.id);
+  if (req.action === 'recap' || req.action === 'setkeys') {
+    if (!admin) return { ok: false, code: 'viewonly', error: 'this phone is view-only; sign in as admin to make changes' };
+    return req.action === 'recap' ? makeRecap_(req) : setKeys_(props, req);
+  }
   const writes = ['rounds', 'courses', 'players', 'deletes'].some(function (k) { return (req[k] || []).length; }) || req.newAdmin || req.newKey;
   if (writes && !admin) return { ok: false, code: 'viewonly', error: 'this phone is view-only; sign in as admin to make changes' };
   if (req.newAdmin !== undefined) {
@@ -70,7 +81,8 @@ function handle_(req) {
     const players = tab_(ss, 'Players', ['Player', 'Updated', 'JSON'], true);
     const idCol = SCORE_HEADERS.length - 1;
 
-    (req.deletes || []).forEach(function (id) { removeRows_(data, 0, id); removeRows_(scores, idCol, id); });
+    const recaps = ss.getSheetByName('Recaps');
+    (req.deletes || []).forEach(function (id) { removeRows_(data, 0, id); removeRows_(scores, idCol, id); if (recaps) removeRows_(recaps, 0, id); });
     (req.rounds || []).forEach(function (r) {
       if (!r || !r.id || typeof r.json !== 'string' || r.json.length > 49000) return;
       upsert_(data, r.id, [String(r.id), Number(r.updated) || 0, r.json], false);
@@ -86,7 +98,7 @@ function handle_(req) {
 
     const read = function (sh) { return body_(sh).map(function (v) { return { id: String(v[0]), updated: Number(v[1]) || 0, json: String(v[2]) }; }); };
     const out = { ok: true, role: admin ? 'admin' : 'viewer', sheet: ss.getUrl(), rounds: read(data), courses: read(courses), players: read(players) };
-    if (admin) out.viewKey = props.getProperty('viewKey') || GROUP_KEY;
+    if (admin) { out.viewKey = props.getProperty('viewKey') || GROUP_KEY; out.recapKeys = keyStatus_(props); }
     return out;
   } finally {
     lock.releaseLock();
@@ -128,4 +140,131 @@ function upsert_(sh, id, row, onlyIfNewer) {
 function removeRows_(sh, col, id) {
   const v = body_(sh);
   for (let i = v.length - 1; i >= 0; i--) if (String(v[i][col]) === String(id)) sh.deleteRow(i + 2);
+}
+
+/* ---------- round roast ---------- */
+const NARRATORS = {
+  commentator: { persona: 'A hushed, posh British TV golf commentator, whispering reverently even while saying filthy things.', voice: 'JBFqnCBsd6RMkjVDRZzb', names: ['George', 'Daniel'] },
+  shockjock: { persona: 'A loud, unhinged sports-talk radio shock jock, ranting at full volume about the round he just watched.', voice: 'pNInz6obpgDQGcFmaJgB', names: ['Adam', 'Liam', 'Eric'] },
+  trailer: { persona: 'The deep-voiced movie-trailer announcer ("In a world..."), treating this round as an epic disaster film.', voice: 'nPczCjzI2devNBz1zQrb', names: ['Brian', 'Bill'] },
+  sergeant: { persona: 'A disgusted drill sergeant addressing his worthless recruits after watching them play.', voice: 'VR6AewLTigWG4xSOukaG', names: ['Arnold', 'Callum', 'Clyde'] },
+  preacher: { persona: 'A fire-and-brimstone televangelist preaching about the sins committed on the course, and passing the collection plate for the skins money.', voice: 'pqHfZKP75CvOlQylNhV4', names: ['Bill', 'Brian'] }
+};
+const ROAST_RULES = [
+  'You write the end-of-round roast for a group of golf buddies: a spoken recap that lasts about 30 seconds when read aloud. They asked for it uncensored, so:',
+  '- Swear freely. Be crude, savage and specific. Religious jokes are fine (praying over putts, God abandoning someone on the back nine, and so on).',
+  '- Roast every player by name at least once, using real facts from the round: scores, blow-up holes, three-putts, skins, money won and lost, who choked when a carry-over was on the line. The winner gets it too.',
+  '- Aim everything at these guys and their golf. No slurs, and no jokes that attack people for race, ethnicity, nationality, sexuality, gender or disability.',
+  '- Stay in character as the narrator for the whole piece.',
+  '- 70 to 90 words, never more than 95. A text-to-speech voice reads it, so write plain spoken English: no stage directions, lists, emoji or headings. Say money like "twelve bucks" and use first names.'
+].join('\n');
+
+function keyStatus_(props) { return { claude: !!props.getProperty('ANTHROPIC_API_KEY'), voice: !!props.getProperty('ELEVENLABS_API_KEY') }; }
+function setKeys_(props, req) {
+  [['anthropicKey', 'ANTHROPIC_API_KEY'], ['elevenKey', 'ELEVENLABS_API_KEY']].forEach(function (k) {
+    if (req[k[0]] === undefined) return;
+    const v = String(req[k[0]]).trim();
+    if (v) props.setProperty(k[1], v); else props.deleteProperty(k[1]);
+  });
+  props.deleteProperty('voiceIds');
+  return { ok: true, recapKeys: keyStatus_(props) };
+}
+
+function makeRecap_(req) {
+  const props = PropertiesService.getScriptProperties();
+  const claudeKey = props.getProperty('ANTHROPIC_API_KEY');
+  if (!claudeKey) return { ok: false, code: 'nokey', error: 'no Anthropic API key saved yet' };
+  const facts = JSON.stringify(req.facts || {});
+  if (facts.length > 30000 || !req.id) return { ok: false, error: 'bad round' };
+  const narrId = NARRATORS[req.narrator] ? req.narrator : 'commentator', narr = NARRATORS[narrId];
+  const voiceKey = props.getProperty('ELEVENLABS_API_KEY'), model = props.getProperty('ELEVENLABS_MODEL') || 'eleven_v3';
+  const tags = voiceKey && model === 'eleven_v3'
+    ? '- You may use up to three audio tags in square brackets to steer the delivery, such as [laughs], [sighs], [whispers], [clears throat] or [shouting].'
+    : '- No square-bracket tags or sound effects.';
+  const text = writeRoast_(claudeKey, ROAST_RULES + '\n' + tags + '\nReply with only the words to be spoken.',
+    'Narrator: ' + narr.persona + '\n\nThe round, as JSON:\n' + facts + '\n\nWrite the roast.');
+  if (text.error) return { ok: false, code: text.code || 'claude', error: text.error };
+  const out = { ok: true, narrator: narrId, text: text.text, audio: '', mime: '' };
+  if (voiceKey) {
+    const a = speak_(voiceKey, props, narrId, text.text, model);
+    if (a.b64) { out.audio = a.b64; out.mime = 'audio/mpeg'; storeAudio_(String(req.id), narrId, text.text, a.b64); }
+    else out.voiceError = a.error;
+  }
+  return out;
+}
+
+// Claude writes the script. Raw HTTP: Apps Script has no Anthropic SDK.
+function writeRoast_(key, system, user) {
+  const res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'server-side-fallback-2026-07-01' },
+    payload: JSON.stringify({
+      model: 'claude-opus-5-5', max_tokens: 4000,
+      output_config: { effort: 'medium' },
+      fallbacks: 'default', // if a safety check declines the roast, the API retries it on a fallback model
+      system: system,
+      messages: [{ role: 'user', content: user }]
+    })
+  });
+  const code = res.getResponseCode();
+  let j = null; try { j = JSON.parse(res.getContentText()); } catch (e) { }
+  if (code === 401) return { code: 'badkey', error: 'Anthropic rejected the API key' };
+  if (code !== 200 || !j) return { error: 'Claude error ' + code + ((j && j.error && j.error.message) ? ': ' + j.error.message : '') };
+  if (j.stop_reason === 'refusal') return { code: 'refusal', error: 'Claude declined to write this one' };
+  const text = (j.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('').trim();
+  return text ? { text: text } : { error: 'Claude sent back no text' };
+}
+
+// ElevenLabs reads it aloud. Falls back to an older model (without audio tags) and to finding a voice by name.
+function speak_(key, props, narrId, text, model) {
+  const narr = NARRATORS[narrId], saved = JSON.parse(props.getProperty('voiceIds') || '{}');
+  const models = model === 'eleven_multilingual_v2' ? [model] : [model, 'eleven_multilingual_v2'];
+  let voice = saved[narrId] || narr.voice, looked = false, last = '';
+  for (let m = 0; m < models.length; m++) {
+    const say = models[m] === 'eleven_v3' ? text : text.replace(/\[[^\]]{1,30}\]\s*/g, '');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = UrlFetchApp.fetch('https://api.elevenlabs.io/v1/text-to-speech/' + encodeURIComponent(voice) + '?output_format=mp3_44100_64', {
+        method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+        headers: { 'xi-api-key': key, accept: 'audio/mpeg' },
+        payload: JSON.stringify({ text: say, model_id: models[m] })
+      });
+      const code = res.getResponseCode();
+      if (code === 200) { if (voice !== narr.voice) { saved[narrId] = voice; props.setProperty('voiceIds', JSON.stringify(saved)); } return { b64: Utilities.base64Encode(res.getContent()) }; }
+      const body = res.getContentText().slice(0, 300);
+      if (code === 401) return { error: 'ElevenLabs rejected the API key' };
+      last = 'ElevenLabs error ' + code + ': ' + body;
+      if (!looked && /voice/i.test(body) && (code === 404 || code === 400 || code === 422)) {
+        looked = true; const v = findVoice_(key, narr.names); if (v && v !== voice) { voice = v; continue; }
+      }
+      break; // try the next model
+    }
+  }
+  return { error: last || 'ElevenLabs failed' };
+}
+function findVoice_(key, names) {
+  const res = UrlFetchApp.fetch('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': key }, muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) return '';
+  const vs = (JSON.parse(res.getContentText()).voices || []);
+  for (let i = 0; i < names.length; i++) { const v = vs.filter(function (x) { return String(x.name).indexOf(names[i]) === 0; })[0]; if (v) return v.voice_id; }
+  return vs.length ? vs[0].voice_id : '';
+}
+
+// Audio lives in a hidden "Recaps" tab, split into cell-sized pieces, so every phone in the group can play it.
+const CHUNK = 45000;
+function storeAudio_(id, narrId, text, b64) {
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const sh = tab_(SpreadsheetApp.getActiveSpreadsheet(), 'Recaps', ['Round ID', 'Updated', 'Narrator', 'Text', 'Audio…'], true);
+    const row = [id, Date.now(), narrId, text];
+    for (let i = 0; i < b64.length; i += CHUNK) row.push(b64.slice(i, i + CHUNK));
+    removeRows_(sh, 0, id);
+    sh.appendRow(row);
+  } finally { lock.releaseLock(); }
+}
+function recapAudio_(id) {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Recaps');
+  if (!sh || !id) return { ok: false, code: 'noaudio', error: 'no audio for this round' };
+  const v = body_(sh).filter(function (r) { return String(r[0]) === String(id); })[0];
+  if (!v) return { ok: false, code: 'noaudio', error: 'no audio for this round' };
+  return { ok: true, narrator: v[2], text: v[3], audio: v.slice(4).join(''), mime: 'audio/mpeg' };
 }

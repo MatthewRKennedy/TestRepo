@@ -1,11 +1,11 @@
 // Offline support: the app itself is cached; course lookups always go to the network.
-const V = 'scorecard-v6';
-const SHELL = ['./', 'index.html', 'app.css', 'js/core.js', 'js/osm.js', 'js/stats.js', 'js/sync.js', 'js/share.js', 'js/app.js', 'google-sheet/Code.gs', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
+const V = 'scorecard-v7';
+const SHELL = ['./', 'index.html', 'app.css', 'js/core.js', 'js/osm.js', 'js/stats.js', 'js/sync.js', 'js/share.js', 'js/recap.js', 'js/app.js', 'google-sheet/Code.gs', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 const FONTS = /^https:\/\/fonts\.(googleapis|gstatic)\.com\//;
 
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== 'scorecard-recaps').map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {
   const req = e.request;
