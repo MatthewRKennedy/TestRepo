@@ -11,7 +11,7 @@ A phone app (installable web app) for keeping score with your group. Open it on 
 - **Handicaps**: each player's index is calculated the World Handicap System way (best 8 of the last 20 differentials, using each course's rating and slope) — an estimate, not an official index. You can enter an official index per player instead. Round setup fills each player's course handicap in; you can change it before teeing off.
 - **History & stats**: every round for every player, per-player averages, bests, putts/fairways/greens, skins, per-course results, hardest holes, and a **Trends** chart (score, net, handicap index, differential, putts, fairways, greens, skins) for everyone, by course and period.
 - **Shares the round** as a scorecard picture plus a text summary through your phone's share menu.
-- **Shared history in a Google Sheet** so your whole group sees the same rounds, handicaps and trends.
+- **Shared history in a Google Sheet** so your whole group sees the same rounds, handicaps and trends. Only the admin (with the admin password) can keep score or change anything; everyone else is view-only.
 - **Shows live GPS yardage** to the front, middle and back of the green where the course is mapped, works offline, and installs to your home screen.
 
 ## Install on your phone
@@ -26,12 +26,14 @@ Then open **Scorecard** from your home screen and tap **Allow** when it asks for
 
 1. On a computer, create a Google Sheet (go to `sheets.new`).
 2. **Extensions → Apps Script**. Replace the code with [`google-sheet/Code.gs`](google-sheet/Code.gs) (the app's *Shared history* page has a **Copy the script** button).
-3. Change `change-this-passphrase` near the top to a passphrase for your group and save.
+3. Near the top, change `change-this-passphrase` to a passphrase for your group (for viewing) and `change-this-admin-password` to your admin password (for scoring and changes), then save.
 4. **Deploy → New deployment → Web app**, *Execute as* **Me**, *Who has access* **Anyone**, **Deploy**, and allow the permissions.
-5. In the app open **Shared history**, paste the **Web app URL** and the passphrase, tap **Connect**.
-6. Tap **Share invite link** and send it to your group. Opening it connects their app.
+5. In the app open **Shared history**, paste the **Web app URL**, the passphrase and your admin password, tap **Connect**.
+6. Tap **Share invite link** and send it to your group. Opening it connects their app, view-only: the link doesn't contain the admin password.
 
 One person keeps score; when the round is saved it uploads, and everyone's app pulls the group's history. The **Scores** tab has one readable row per player per round; the hidden **Data / Courses / Players** tabs are what the app reads back. Rounds saved with no signal upload automatically later.
+
+**Admin and view-only.** The sheet script itself checks the admin password on every change, so a view-only phone can't alter anything. To score on another phone (say you're not playing), open **Shared history → Admin sign-in** on it and enter the admin password; tap **Sign out of admin** afterwards. A signed-in admin can **change the admin password** (other admin phones are signed out) or **change the group passphrase** (every view-only phone disconnects until you send the new invite link). After 10 wrong admin passwords, admin sign-in pauses for 15 minutes. Forgot the admin password? In Apps Script, open *Project Settings → Script properties*, delete `adminHash`, and the password written in the script works again.
 
 ## If a course is missing or wrong
 

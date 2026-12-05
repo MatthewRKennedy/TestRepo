@@ -11,9 +11,9 @@ async function sheetApi(url, key, body) {
     const r = await fetch(url, { method: 'POST', body: JSON.stringify(Object.assign({ key }, body)), signal: ac.signal, redirect: 'follow' });
     if (!r.ok) throw new Error('the sheet answered ' + r.status);
     let j; try { j = await r.json(); } catch (e) { throw new Error('that address is not the scorecard script'); }
-    if (!j.ok) throw new Error(j.error || 'sheet error');
+    if (!j.ok) { const er = new Error(j.error || 'sheet error'); er.code = j.code; throw er; }
     return j;
-  } catch (e) { throw new Error(e.name === 'AbortError' ? 'the sheet took too long' : e.message === 'Failed to fetch' ? 'could not reach the sheet' : e.message); }
+  } catch (e) { if (e.code) throw e; throw new Error(e.name === 'AbortError' ? 'the sheet took too long' : e.message === 'Failed to fetch' ? 'could not reach the sheet' : e.message); }
   finally { clearTimeout(t); }
 }
 const stripCourse = c => Object.assign({}, c, { nogeo: undefined, holes: c.holes.map(h => { const o = Object.assign({}, h); delete o.geom; delete o.green; return o; }) });
@@ -32,21 +32,28 @@ let syncing = null;
 function syncNow(force) {
   if (!S.sync.url || !S.sync.key) return Promise.resolve();
   if (syncing) return syncing;
-  if (!force && Date.now() - S.sync.last < 120000 && !S.outbox.length && !S.delbox.length) return Promise.resolve();
+  const admin = S.sync.admin;
+  if (!force && Date.now() - S.sync.last < 120000 && !(admin && (S.outbox.length || S.delbox.length))) return Promise.resolve();
   syncing = (async () => {
-    const sentR = S.outbox.slice(), sentD = S.delbox.slice();
+    // view-only phones only read; anything waiting stays queued until this phone signs in as admin
+    const sentR = admin ? S.outbox.slice() : [], sentD = admin ? S.delbox.slice() : [];
     const rounds = sentR.map(id => S.rounds.find(r => r.id === id)).filter(Boolean)
       .map(r => ({ id: r.id, updated: r.updated || 0, json: JSON.stringify(Object.assign({}, r, { synced: undefined })), rows: sheetRows(r) }));
-    const courses = Object.values(S.courses).filter(c => c.edited && (c.updated || 0) > (c.pushed || 0)).map(c => ({ id: c.id, updated: c.updated || 0, json: JSON.stringify(stripCourse(c)) }));
-    const players = S.roster.filter(p => (p.updated || 0) > (p.pushed || 0)).map(p => ({ key: p.key, updated: p.updated, json: JSON.stringify(p) }));
+    const courses = !admin ? [] : Object.values(S.courses).filter(c => c.edited && (c.updated || 0) > (c.pushed || 0)).map(c => ({ id: c.id, updated: c.updated || 0, json: JSON.stringify(stripCourse(c)) }));
+    const players = !admin ? [] : S.roster.filter(p => (p.updated || 0) > (p.pushed || 0)).map(p => ({ key: p.key, updated: p.updated, json: JSON.stringify(p) }));
     try {
-      const j = await sheetApi(S.sync.url, S.sync.key, { action: 'sync', rounds, courses, players, deletes: sentD });
+      const j = await sheetApi(S.sync.url, S.sync.key, { action: 'sync', admin: admin || undefined, rounds, courses, players, deletes: sentD });
+      if (admin && j.viewKey) S.sync.key = j.viewKey;
       S.outbox = S.outbox.filter(id => !sentR.includes(id)); S.delbox = S.delbox.filter(id => !sentD.includes(id));
       courses.forEach(x => { S.courses[x.id].pushed = x.updated; });
       players.forEach(x => { const p = S.roster.find(q => q.key === x.key); if (p) p.pushed = x.updated; });
       mergeRemote(j);
       Object.assign(S.sync, { last: Date.now(), err: '', sheet: j.sheet || S.sync.sheet });
-    } catch (e) { S.sync.err = e.message || 'sync failed'; }
+    } catch (e) {
+      // the admin password was changed on another phone: drop to view-only and keep any changes queued
+      if (e.code === 'badadmin' && admin) { S.sync.admin = ''; S.sync.err = ''; toast('The admin password was changed. This phone is now view-only until you sign in again.'); }
+      else S.sync.err = e.message || 'sync failed';
+    }
     save('sync', 'outbox', 'delbox', 'rounds', 'courses', 'roster');
     syncing = null;
     const v = (location.hash.slice(1) || 'home').split('-')[0];
@@ -84,26 +91,40 @@ function mergeRemote(j) {
   }
   sortRounds(); rosterSync();
 }
+const waiting = () => S.outbox.length ? (S.sync.url && !S.sync.admin ? ` · ${S.outbox.length} round${S.outbox.length > 1 ? 's' : ''} on this phone only` : ` · ${S.outbox.length} round${S.outbox.length > 1 ? 's' : ''} waiting to upload`) : '';
 const b64e = s => btoa(unescape(encodeURIComponent(s))), b64d = s => decodeURIComponent(escape(atob(s)));
 const inviteLink = () => location.origin + location.pathname + '#join-' + encodeURIComponent(b64e(JSON.stringify({ u: S.sync.url, k: S.sync.key })));
 
 const SETUP_STEPS = `<ol class="steps">
 <li>On a computer, create a new Google Sheet (go to <b>sheets.new</b>) and name it something like <i>Golf rounds</i>.</li>
 <li>In the sheet choose <b>Extensions → Apps Script</b>. Delete the code that's there and paste in the scorecard script: <button class="btn" data-a="copyscript" type="button">Copy the script</button> <span class="mute small">(also in the app's files as <code>google-sheet/Code.gs</code>)</span></li>
-<li>Near the top of the script, change <code>change-this-passphrase</code> to a passphrase for your group, then save.</li>
+<li>Near the top of the script, change <code>change-this-passphrase</code> to a passphrase for your group (everyone uses it to view), and <code>change-this-admin-password</code> to your own admin password (for keeping score and making changes). Then save.</li>
 <li>Click <b>Deploy → New deployment</b>, choose type <b>Web app</b>, set <i>Execute as</i> <b>Me</b> and <i>Who has access</i> <b>Anyone</b>, then <b>Deploy</b>. Allow the permissions Google asks for.</li>
-<li>Copy the <b>Web app URL</b> it shows and paste it below with your passphrase.</li></ol>`;
+<li>Copy the <b>Web app URL</b> it shows and paste it below with the passphrase and your admin password.</li></ol>`;
+function adminPanel() {
+  if (!S.sync.admin) return `<section class="panel"><h3>Admin sign-in</h3><p class="mute">This phone is <b>view-only</b>: it shows all the group's rounds, handicaps and trends. To keep score or change anything, sign in with the admin password.</p>
+<form id="admf" class="search" style="margin:0"><input type="password" id="adp" placeholder="Admin password" aria-label="Admin password" autocomplete="current-password"><button class="btn dark">Sign in</button></form></section>`;
+  return `<section class="panel"><h3>Admin</h3><p class="mute">This phone is signed in as admin: it can keep score, edit and delete rounds, and change players, handicaps and courses. Everyone who joins with the invite link can only view.</p>
+<button class="btn" data-a="adminout">Sign out of admin on this phone</button>
+<details><summary>Change admin password</summary><form id="admpw"><label class="f" for="np1">New admin password</label><input type="password" id="np1" autocomplete="new-password" style="margin-bottom:10px">
+<label class="f" for="np2">Type it again</label><input type="password" id="np2" autocomplete="new-password" style="margin-bottom:10px">
+<p class="mute small" style="margin:0 0 10px">Any other phone signed in as admin is signed out and needs the new password.</p><button class="btn pri">Change password</button></form></details>
+<details><summary>Change group passphrase</summary><form id="admkey"><label class="f" for="nk">New group passphrase</label><input type="text" id="nk" autocomplete="off" style="margin-bottom:10px">
+<p class="mute small" style="margin:0 0 10px">Use this if the invite link went to someone it shouldn't have. Every view-only phone is disconnected until you send the new invite link.</p><button class="btn pri">Change passphrase</button></form></details></section>`;
+}
 function syncView() {
   const on = S.sync.url && S.sync.key;
   app.innerHTML = `<div class="wrap"><h1>Shared history</h1>
 <p>Finished rounds save to a Google Sheet your group can open, and every phone with the app shows everyone's history, handicaps and trends.</p>
-${on ? `<section class="panel"><p><b>${S.sync.err ? 'Not synced' : 'Connected'}</b> · ${S.sync.err ? esc(S.sync.err) : 'last synced ' + esc(ago(S.sync.last))}${S.outbox.length ? ` · ${S.outbox.length} round${S.outbox.length > 1 ? 's' : ''} waiting to upload` : ''}</p>
+${on ? `<section class="panel"><p><b>${S.sync.err ? 'Not synced' : 'Connected'}</b> · ${S.sync.admin ? 'admin' : 'view-only'} · ${S.sync.err ? esc(S.sync.err) : 'last synced ' + esc(ago(S.sync.last))}${waiting()}</p>
 <div class="row"><button class="btn dark" data-a="syncnow">Sync now</button>${S.sync.sheet ? `<a class="btn" href="${esc(S.sync.sheet)}" target="_blank" rel="noopener">Open the Google Sheet</a>` : ''}</div></section>
-<section class="panel"><h3>Invite your group</h3><p class="mute">Send this link to your playing partners. Opening it on their phone connects their app to the same history. The link contains your group passphrase, so only send it to your group.</p>
+${adminPanel()}
+<section class="panel"><h3>Invite your group</h3><p class="mute">Send this link to your playing partners. Opening it on their phone connects their app to the same history, <b>view-only</b>: they can see everything but can't change anything. The link doesn't include the admin password.</p>
 <button class="btn pri" data-a="invite">Share invite link</button></section>
 <details class="panel"><summary>Change or disconnect</summary>` : '<section class="panel"><h3>Set it up once (about 5 minutes)</h3>' + SETUP_STEPS}
 <form id="syncf"><label class="f" for="su">Web app URL</label><input type="text" id="su" value="${esc(S.sync.url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" style="margin-bottom:10px">
-<label class="f" for="sk">Group passphrase</label><input type="text" id="sk" value="${esc(S.sync.key)}" autocomplete="off" style="margin-bottom:12px">
+<label class="f" for="sk">Group passphrase</label><input type="text" id="sk" value="${esc(S.sync.key)}" autocomplete="off" style="margin-bottom:10px">
+<label class="f" for="sa">Admin password <span class="mute">(only if this phone keeps score)</span></label><input type="password" id="sa" autocomplete="current-password" style="margin-bottom:12px">
 <div class="row"><button class="btn pri">Connect</button>${on ? '<button class="btn danger" type="button" data-a="unsync">Disconnect this phone</button>' : ''}</div></form>
 ${on ? SETUP_STEPS + '</details>' : '</section>'}</div>`;
 }
@@ -111,22 +132,42 @@ function joinView(arg) {
   let cfg = null; try { cfg = JSON.parse(b64d(arg)); } catch (e) { }
   if (!cfg || !cfg.u || !cfg.k) { toast('That invite link is incomplete'); return go('home'); }
   app.innerHTML = `<div class="wrap"><h1>Join your group's history</h1><p>This connects the app on this phone to your group's shared Google Sheet, so you'll see everyone's rounds, handicaps and trends.</p>
+<p class="mute">You'll be able to see everything, view-only. Only your group's admin keeps score and makes changes.</p>
 <button class="btn pri big" data-a="dojoin" data-u="${esc(cfg.u)}" data-k="${esc(cfg.k)}">Join</button><p><a href="#home">Not now</a></p></div>`;
 }
-async function connect(url, key) {
-  url = url.trim(); key = key.trim();
+async function connect(url, key, admin) {
+  url = url.trim(); key = key.trim(); admin = (admin || '').trim();
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast('Paste the Web app URL from Apps Script (starts with https://script.google.com/)');
   if (!key) return toast('Enter the group passphrase');
   toast('Connecting…');
-  try { await sheetApi(url, key, { action: 'sync' }); }
+  try { await sheetApi(url, key, { action: 'sync', admin: admin || undefined }); }
   catch (e) { return toast('Could not connect: ' + e.message); }
-  Object.assign(S.sync, { url, key, last: 0, err: '' });
-  S.outbox = [...new Set([...S.outbox, ...S.rounds.filter(r => !r.synced).map(r => r.id)])];
-  S.roster.forEach(p => { if (p.official) p.updated = p.updated || Date.now(); });
+  Object.assign(S.sync, { url, key, admin, last: 0, err: '' });
+  if (admin) queueLocal();
   save('sync', 'outbox', 'roster');
   await syncNow(true);
-  toast(S.sync.err ? 'Connected, but sync failed: ' + S.sync.err : 'Connected. History is shared.');
+  toast(S.sync.err ? 'Connected, but sync failed: ' + S.sync.err : admin ? 'Connected as admin. History is shared.' : 'Connected, view-only. History is shared.');
   go('sync');
+}
+// rounds and player settings made on this phone before it was admin go up once it is
+function queueLocal() {
+  S.outbox = [...new Set([...S.outbox, ...S.rounds.filter(r => !r.synced).map(r => r.id)])];
+  S.roster.forEach(p => { if (p.official) p.updated = p.updated || Date.now(); });
+}
+async function adminSignIn(pw) {
+  pw = (pw || '').trim(); if (!pw) return toast('Enter the admin password');
+  toast('Checking…');
+  try { await sheetApi(S.sync.url, S.sync.key, { action: 'sync', admin: pw }); }
+  catch (e) { return toast(e.code === 'badadmin' || e.code === 'locked' ? e.message.charAt(0).toUpperCase() + e.message.slice(1) : 'Could not sign in: ' + e.message); }
+  S.sync.admin = pw; queueLocal(); save('sync', 'outbox', 'roster');
+  await syncNow(true); toast('Signed in as admin'); go('sync');
+}
+async function adminChange(body, done) {
+  toast('Saving…');
+  try { const j = await sheetApi(S.sync.url, S.sync.key, Object.assign({ action: 'sync', admin: S.sync.admin }, body)); if (j.viewKey) S.sync.key = j.viewKey; }
+  catch (e) { return toast('Not changed: ' + e.message); }
+  if (body.newAdmin) S.sync.admin = body.newAdmin;
+  save('sync'); toast(done); go('sync');
 }
 const syncViews = { sync: syncView, join: joinView };
 const syncActs = {
@@ -142,8 +183,27 @@ const syncActs = {
   },
   async unsync() {
     if (!await ask('Disconnect this phone from the shared history? Rounds already on this phone stay here.', 'Disconnect')) return;
-    Object.assign(S.sync, { url: '', key: '', last: 0, err: '', sheet: '' }); S.rounds.forEach(r => { delete r.synced; }); save('sync', 'rounds'); go('sync');
+    Object.assign(S.sync, { url: '', key: '', admin: '', last: 0, err: '', sheet: '' }); S.rounds.forEach(r => { delete r.synced; }); save('sync', 'rounds'); go('sync');
   },
   dojoin: b => connect(b.dataset.u, b.dataset.k),
+  async adminout() {
+    if (!await ask('Sign out of admin on this phone? It stays connected, view-only.', 'Sign out')) return;
+    S.sync.admin = ''; save('sync'); go('sync');
+  },
 };
-document.addEventListener('submit', e => { if (e.target.id === 'syncf') { e.preventDefault(); connect(document.getElementById('su').value, document.getElementById('sk').value); } });
+document.addEventListener('submit', e => {
+  const id = e.target.id, val = x => document.getElementById(x).value;
+  if (id === 'syncf') { e.preventDefault(); connect(val('su'), val('sk'), val('sa') || S.sync.admin); }
+  if (id === 'admf') { e.preventDefault(); adminSignIn(val('adp')); }
+  if (id === 'admpw') {
+    e.preventDefault(); const a = val('np1').trim();
+    if (a.length < 4) return toast('Use at least 4 characters');
+    if (a !== val('np2').trim()) return toast("The two passwords don't match");
+    adminChange({ newAdmin: a }, 'Admin password changed');
+  }
+  if (id === 'admkey') {
+    e.preventDefault(); const k = val('nk').trim();
+    if (k.length < 4) return toast('Use at least 4 characters');
+    adminChange({ newKey: k }, 'Passphrase changed. Send your group the new invite link.');
+  }
+});

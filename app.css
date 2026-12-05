@@ -59,7 +59,7 @@ a{color:inherit}
 .item .r{font:600 18px var(--num);white-space:nowrap}
 
 .search{display:flex;gap:8px;margin:0 0 16px}
-input[type=text],input[type=search],input[type=number],select{width:100%;min-height:48px;font-size:16px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card)}
+input[type=text],input[type=password],input[type=search],input[type=number],select{width:100%;min-height:48px;font-size:16px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card)}
 .search input{flex:1}
 label.f{display:block;font-size:14px;color:var(--mute);margin-bottom:4px}
 .seg{display:flex;flex-wrap:wrap;gap:6px}

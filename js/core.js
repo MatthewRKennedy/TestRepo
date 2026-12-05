@@ -17,13 +17,16 @@ const S = {
   setup: store.get('setup', null),
   settings: Object.assign({ units: 'yd', stats: false }, store.get('settings', {})),
   roster: store.get('roster', []),          // [{key, name, official}] in first-seen order (sets chart colours)
-  sync: Object.assign({ url: '', key: '', last: 0, sheet: '', err: '' }, store.get('sync', {})),
+  sync: Object.assign({ url: '', key: '', admin: '', last: 0, sheet: '', err: '' }, store.get('sync', {})),
   outbox: store.get('outbox', []),          // round ids waiting to upload
   delbox: store.get('delbox', []),          // round ids waiting to be deleted remotely
   skinPrefs: Object.assign({ on: true, net: true, carry: true, birdie: true, types: 'Sandy, Greenie, Chip-in, Other', value: '1' }, store.get('skinprefs', {})),
   autoPick: false,
 };
 // Skins are always decided after strokes now, and a skin is worth $1 unless changed.
+// A phone joined to a group's shared history is view-only unless it's signed in as admin.
+const canEdit = () => !(S.sync.url && S.sync.key) || !!S.sync.admin;
+const VIEW_ONLY = 'This phone is view-only. Sign in as admin under Shared history to make changes.';
 if (!S.skinPrefs.v2) { S.skinPrefs.net = true; if (String(S.skinPrefs.value).trim() === '') S.skinPrefs.value = '1'; S.skinPrefs.v2 = true; }
 if (S.settings.putts) { S.settings.stats = true; delete S.settings.putts; }
 const save = (...keys) => keys.forEach(k => store.set(k === 'skinPrefs' ? 'skinprefs' : k, S[k]));

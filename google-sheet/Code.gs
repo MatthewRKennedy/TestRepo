@@ -1,15 +1,23 @@
 /**
  * Golf Scorecard: shared round history for your group.
  *
- * Paste this into a Google Sheet's Extensions → Apps Script, set GROUP_KEY below,
+ * Paste this into a Google Sheet's Extensions → Apps Script, set GROUP_KEY and ADMIN_PASSWORD below,
  * then Deploy → New deployment → Web app (Execute as: Me, Who has access: Anyone).
- * Put the Web app URL and the passphrase into the app's "Shared history" page.
+ * Put the Web app URL, the passphrase and the admin password into the app's "Shared history" page.
+ *
+ * Two levels of access:
+ *   Group passphrase – everyone in the group: view all rounds, handicaps and trends (it's in the invite link).
+ *   Admin password   – keep score and change anything: save, edit or delete rounds, players, handicaps, courses.
+ * Both can be changed later from the app (Shared history → Admin), signed in as admin.
+ * Forgot the admin password? In Apps Script open Project Settings → Script properties and delete
+ * "adminHash"; the ADMIN_PASSWORD written below works again.
  *
  * Tabs it keeps:
  *   Scores  – one readable row per player per round (sort or filter it however you like)
  *   Data, Courses, Players – what the app reads back (hidden; leave them as they are)
  */
-const GROUP_KEY = 'change-this-passphrase';
+const GROUP_KEY = 'change-this-passphrase';          // everyone: view history (goes in the invite link)
+const ADMIN_PASSWORD = 'change-this-admin-password';  // admin: keep score and make changes
 
 const SCORE_HEADERS = ['Date', 'Course', 'Tees', 'Holes', 'Player', 'Gross', 'To par', 'Handicap', 'Strokes', 'Net', 'Differential',
   'Skins', 'Skins $', 'Putts', 'Fairways', 'Greens in reg.',
@@ -29,9 +37,29 @@ function respond_(req) {
 }
 
 function handle_(req) {
-  if (GROUP_KEY === 'change-this-passphrase') return { ok: false, error: 'set GROUP_KEY in the script, then deploy again' };
+  const props = PropertiesService.getScriptProperties();
+  const viewKey = props.getProperty('viewKey') || GROUP_KEY;
+  const adminHash = props.getProperty('adminHash') || (ADMIN_PASSWORD === 'change-this-admin-password' ? '' : hash_(ADMIN_PASSWORD));
+  if (viewKey === 'change-this-passphrase') return { ok: false, error: 'set GROUP_KEY in the script, then deploy again' };
   if (req.badJson) return { ok: false, error: 'bad request' };
-  if (req.key !== GROUP_KEY) return { ok: false, error: 'wrong group passphrase' };
+  let admin = false;
+  if (req.admin) {
+    const cache = CacheService.getScriptCache(), fails = Number(cache.get('adminFails')) || 0;
+    if (fails >= 10) return { ok: false, code: 'locked', error: 'too many wrong admin passwords; try again in 15 minutes' };
+    if (!adminHash) return { ok: false, code: 'badadmin', error: 'set ADMIN_PASSWORD in the script, then deploy again' };
+    if (hash_(String(req.admin)) !== adminHash) { cache.put('adminFails', String(fails + 1), 900); return { ok: false, code: 'badadmin', error: 'wrong admin password' }; }
+    admin = true;
+  } else if (String(req.key) !== viewKey) return { ok: false, code: 'badkey', error: 'wrong group passphrase' };
+  const writes = ['rounds', 'courses', 'players', 'deletes'].some(function (k) { return (req[k] || []).length; }) || req.newAdmin || req.newKey;
+  if (writes && !admin) return { ok: false, code: 'viewonly', error: 'this phone is view-only; sign in as admin to make changes' };
+  if (req.newAdmin !== undefined) {
+    if (String(req.newAdmin).length < 4) return { ok: false, error: 'the admin password needs at least 4 characters' };
+    props.setProperty('adminHash', hash_(String(req.newAdmin)));
+  }
+  if (req.newKey !== undefined) {
+    if (String(req.newKey).trim().length < 4) return { ok: false, error: 'the group passphrase needs at least 4 characters' };
+    props.setProperty('viewKey', String(req.newKey).trim());
+  }
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
@@ -57,12 +85,18 @@ function handle_(req) {
     (req.players || []).forEach(function (p) { if (p && p.key && typeof p.json === 'string') upsert_(players, p.key, [String(p.key), Number(p.updated) || 0, p.json], true); });
 
     const read = function (sh) { return body_(sh).map(function (v) { return { id: String(v[0]), updated: Number(v[1]) || 0, json: String(v[2]) }; }); };
-    return { ok: true, sheet: ss.getUrl(), rounds: read(data), courses: read(courses), players: read(players) };
+    const out = { ok: true, role: admin ? 'admin' : 'viewer', sheet: ss.getUrl(), rounds: read(data), courses: read(courses), players: read(players) };
+    if (admin) out.viewKey = props.getProperty('viewKey') || GROUP_KEY;
+    return out;
   } finally {
     lock.releaseLock();
   }
 }
 
+function hash_(s) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, 'golf-scorecard:' + s, Utilities.Charset.UTF_8)
+    .map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
+}
 function tab_(ss, name, headers, hide) {
   let sh = ss.getSheetByName(name);
   if (!sh) {

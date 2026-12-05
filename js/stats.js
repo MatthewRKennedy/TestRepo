@@ -5,7 +5,7 @@ const tabs = cur => `<nav class="tabs" aria-label="History sections">${[['histor
   .map(([h, l]) => `<a href="#${h}" ${cur === h ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
 const dot = key => `<span class="sw s${colorSlot(key)}" aria-hidden="true"></span>`;
 const syncLine = () => S.sync.url
-  ? `<p class="mute small">${S.sync.err ? 'Shared history: not synced (' + esc(S.sync.err) + ')' : 'Shared history synced ' + esc(ago(S.sync.last))}${S.outbox.length ? ` · ${S.outbox.length} round${S.outbox.length > 1 ? 's' : ''} waiting to upload` : ''} · <button class="linkbtn" data-a="syncnow">Sync now</button></p>`
+  ? `<p class="mute small">${S.sync.err ? 'Shared history: not synced (' + esc(S.sync.err) + ')' : 'Shared history synced ' + esc(ago(S.sync.last))}${canEdit() ? '' : ' · view-only'}${waiting()} · <button class="linkbtn" data-a="syncnow">Sync now</button></p>`
   : `<p class="mute small">Rounds are saved on this phone only. <a href="#sync">Share them with your group</a></p>`;
 const LOWER_BETTER = { score: 1, net: 1, topar: 1, diff: 1, index: 1, putts: 1 };
 const METRICS = [
@@ -55,7 +55,7 @@ function playersView() {
   app.innerHTML = `<div class="wrap">${tabs('players')}<h1>Players &amp; handicaps</h1>
 <p class="mute">Handicap index is worked out like the World Handicap System: the best 8 of your last 20 score differentials (fewer when you have fewer rounds), using each course's rating and slope. It's an estimate, not an official index. Enter an official index on a player's page to use that instead.</p>
 ${ps.length ? `<ul class="list">${rows}</ul>` : ''}
-<form id="addpf" class="search"><input type="text" id="newp" placeholder="Add a player by name" aria-label="New player name" autocomplete="off"><button class="btn dark">Add</button></form>${syncLine()}</div>`;
+${canEdit() ? '<form id="addpf" class="search"><input type="text" id="newp" placeholder="Add a player by name" aria-label="New player name" autocomplete="off"><button class="btn dark">Add</button></form>' : ''}${syncLine()}</div>`;
 }
 function playerView(key) {
   const p = S.roster.find(x => x.key === key && !x.removed); if (!p) return go('players');
@@ -77,16 +77,16 @@ ${tile('Average 18', s18.length ? f1(avg(s18.map(x => x.t.g))) : '–', s18.leng
 ${st.p.length ? tile('Putts / 18', f1(avg(st.p))) : ''}${st.fn ? tile('Fairways', pct(st.f, st.fn)) : ''}${st.gn ? tile('Greens in reg.', pct(st.g, st.gn)) : ''}
 ${skins.length ? tile('Skins won', skins.reduce((a, x) => a + x.skins, 0), `in ${skins.length} skins game${skins.length > 1 ? 's' : ''}`) : ''}
 </div>
-<form id="offf" class="panel" data-k="${esc(key)}"><label class="f" for="offi">Official handicap index (optional)</label><div class="search" style="margin:0"><input type="text" inputmode="decimal" id="offi" value="${esc(off)}" placeholder="${ix != null ? 'Calculated: ' + ix.toFixed(1) : 'e.g. 12.4'}"><button class="btn dark">Save</button></div>
-<p class="mute small" style="margin:6px 0 0">If set, round setup uses this instead of the calculated index. Leave blank to use the calculated one.</p></form>
+${!canEdit() ? (off ? `<p class="panel">Official handicap index: <b>${esc(off)}</b> <span class="mute small">(used for round setup instead of the calculated index)</span></p>` : '') : `<form id="offf" class="panel" data-k="${esc(key)}"><label class="f" for="offi">Official handicap index (optional)</label><div class="search" style="margin:0"><input type="text" inputmode="decimal" id="offi" value="${esc(off)}" placeholder="${ix != null ? 'Calculated: ' + ix.toFixed(1) : 'e.g. 12.4'}"><button class="btn dark">Save</button></div>
+<p class="mute small" style="margin:6px 0 0">If set, round setup uses this instead of the calculated index. Leave blank to use the calculated one.</p></form>`}
 <p><a class="btn" href="#trends" data-a="trendfor" data-k="${esc(key)}">See ${esc(p.name)}'s trends</a></p>
-<details class="panel"><summary>Rename or merge</summary><form id="renf" data-k="${esc(key)}"><label class="f" for="rn">New name. Use another player's name to merge the two (for example "Dave" and "Dave S").</label><div class="search" style="margin:0"><input type="text" id="rn" list="rlist" value="${esc(p.name)}" autocomplete="off"><button class="btn dark">Save</button></div></form>${rosterList()}</details>
+${canEdit() ? `<details class="panel"><summary>Rename or merge</summary><form id="renf" data-k="${esc(key)}"><label class="f" for="rn">New name. Use another player's name to merge the two (for example "Dave" and "Dave S").</label><div class="search" style="margin:0"><input type="text" id="rn" list="rlist" value="${esc(p.name)}" autocomplete="off"><button class="btn dark">Save</button></div></form>${rosterList()}</details>` : ''}
 ${Object.keys(byCourse).length ? `<h2>By course</h2><div class="scroll"><table class="grid"><thead><tr><th>Course</th><th>Rounds</th><th>Avg 18</th><th>Best</th><th>± par / 18</th></tr></thead><tbody>
 ${Object.values(byCourse).map(c => `<tr><td><a href="#course-${encodeURIComponent(c.id)}">${esc(c.name)}</a></td><td>${c.n}</td><td>${c.s18.length ? f1(avg(c.s18)) : '–'}</td><td>${c.s18.length ? Math.min(...c.s18) : '–'}</td><td>${c.tp.length ? toPar(Math.round(avg(c.tp))) : '–'}</td></tr>`).join('')}</tbody></table></div>` : ''}
 ${recs.length ? `<h2>Rounds</h2><div class="scroll"><table class="grid"><thead><tr><th>Date</th><th>Course</th><th>Score</th><th>Net</th><th>Diff.</th></tr></thead><tbody>
 ${recs.map(x => `<tr class="go" data-a="past" data-id="${esc(x.r.id)}"><td>${esc(shortDate(x.date))}</td><td>${esc(x.course)}${x.n === 9 ? ' (9)' : ''}</td><td>${x.t.thru ? x.t.g : '–'}${x.full ? '' : '*'}</td><td>${x.hcp != null && x.t.thru ? x.t.net : '–'}</td><td>${x.diff != null ? `${x.diff.toFixed(1)}${used.has(x) ? ' <span class="used" title="Counts toward the index">●</span>' : ''}` : '–'}</td></tr>`).join('')}</tbody></table></div>
 <p class="mute small">● counts toward the handicap index. * unfinished round. Differentials use complete 18-hole rounds; rounds at courses without a rating and slope assume rating = par and slope 113.</p>` : ''}
-${recs.length ? '' : '<button class="btn danger" data-a="delplayer" data-k="' + esc(key) + '">Remove player</button>'}</div>`;
+${recs.length || !canEdit() ? '' : '<button class="btn danger" data-a="delplayer" data-k="' + esc(key) + '">Remove player</button>'}</div>`;
 }
 
 /* ---------- courses ---------- */
@@ -109,7 +109,7 @@ function courseView(id) {
   const rank = hl.slice().sort((a, b) => b.d - a.d), hard = new Set(rank.slice(0, 3).map(h => h.n)), easy = new Set(rank.slice(-3).map(h => h.n));
   const rt = c && c.rating ? Object.entries(c.rating).map(([t, v]) => `${esc(teeName(t))} ${v.cr} / ${v.slope}`).join(' · ') : '';
   app.innerHTML = `<div class="wrap">${tabs('courses')}<p class="mute small"><a href="#courses">All courses</a></p><h1>${esc(name)}</h1>
-<p class="mute">${rs.length} round${rs.length > 1 ? 's' : ''} played${rt ? ' · rating / slope: ' + rt : ' · no rating or slope entered yet (add them in Edit scorecard when you next play)'}</p>
+<p class="mute">${rs.length} round${rs.length > 1 ? 's' : ''} played${rt ? ' · rating / slope: ' + rt : (canEdit() ? ' · no rating or slope entered yet (add them in Edit scorecard when you next play)' : ' · no rating or slope entered yet')}</p>
 <h2>Players here</h2><div class="scroll"><table class="grid"><thead><tr><th>Player</th><th>Rounds</th><th>Avg 18</th><th>Best</th><th>Avg net</th></tr></thead><tbody>
 ${Object.values(pl).map(o => `<tr><td>${dot(o.key)}<a href="#player-${encodeURIComponent(o.key)}">${esc(o.name)}</a></td><td>${o.n}</td><td>${o.s.length ? f1(avg(o.s)) : '–'}</td><td>${o.s.length ? Math.min(...o.s) : '–'}</td><td>${o.net.length ? f1(avg(o.net)) : '–'}</td></tr>`).join('')}</tbody></table></div>
 <h2>Hole by hole</h2><p class="mute small">Average score by everyone who played it. Hardest holes flagged.</p><div class="scroll"><table class="grid"><thead><tr><th>Hole</th><th>Par</th><th>Average</th><th>± par</th><th>Birdie or better</th></tr></thead><tbody>
@@ -215,7 +215,7 @@ const statViews = { history: roundsView, players: playersView, player: playerVie
 const statActs = {
   thide: b => { const k = b.dataset.k; if (T.hide.has(k)) T.hide.delete(k); else T.hide.add(k); trendsView(); },
   trendfor: b => { T.hide = new Set(S.roster.map(p => p.key).filter(k => k !== b.dataset.k)); go('trends'); },
-  async delplayer(b) { if (!await ask('Remove this player from the list?', 'Remove')) return; const p = S.roster.find(x => x.key === b.dataset.k); Object.assign(p, { removed: true, updated: Date.now() }); save('roster'); syncNow(true); go('players'); },
+  async delplayer(b) { if (!canEdit()) return toast(VIEW_ONLY); if (!await ask('Remove this player from the list?', 'Remove')) return; const p = S.roster.find(x => x.key === b.dataset.k); Object.assign(p, { removed: true, updated: Date.now() }); save('roster'); syncNow(true); go('players'); },
 };
 document.addEventListener('change', e => {
   const t = e.target; if (!t.dataset || !t.dataset.t) return;
@@ -223,6 +223,7 @@ document.addEventListener('change', e => {
   trendsView();
 });
 document.addEventListener('submit', e => {
+  if (['addpf', 'renf', 'offf'].includes(e.target.id) && !canEdit()) { e.preventDefault(); return toast(VIEW_ONLY); }
   if (e.target.id === 'addpf') { e.preventDefault(); const n = document.getElementById('newp').value.trim(); if (n) { rosterAdd(n); playersView(); } }
   if (e.target.id === 'renf') { e.preventDefault(); renamePlayer(e.target.dataset.k, document.getElementById('rn').value); }
   if (e.target.id === 'offf') {

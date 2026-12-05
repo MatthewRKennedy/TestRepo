@@ -103,6 +103,7 @@ function route() {
   stopWatch(); keepAwake(false);
   const h = location.hash.slice(1) || 'home';
   const i = h.indexOf('-'), v = i < 0 ? h : h.slice(0, i), arg = i < 0 ? '' : decodeURIComponent(h.slice(i + 1));
+  if (!canEdit() && (['find', 'setup'].includes(v) || (v === 'edit' && !S.round))) { toast(VIEW_ONLY); location.replace('#home'); return route(); }
   topinfo.textContent = S.round && v !== 'home' ? S.round.courseName : '';
   (views[v] || views.home)(arg);
   window.scrollTo(0, 0);
@@ -124,14 +125,16 @@ const views = {
 <p>${esc(r.players[0].name)}: ${t.thru ? `<b>${t.g}</b> (${toPar(t.toPar)}) thru ${t.thru}` : 'no scores yet'}</p>
 <div class="row"><button class="btn pri" data-a="resume">Resume · hole ${r.holes[r.cur].n}</button><button class="btn" data-a="card">Scorecard</button></div></section>`;
     }
-    h += `<section class="hero"><h1>${r ? 'New round' : 'Ready to play?'}</h1><p>We'll use your location to find the course you're on and load its scorecard.</p>
+    if (!canEdit()) h += `<section class="hero"><h1>Your group's golf</h1><p>This phone is view-only: every round your group's admin saves shows up here, with everyone's handicaps, stats and trends.</p>
+<button class="btn pri big" data-a="history">See history &amp; stats</button></section>`;
+    else h += `<section class="hero"><h1>${r ? 'New round' : 'Ready to play?'}</h1><p>We'll use your location to find the course you're on and load its scorecard.</p>
 <button class="btn pri big" data-a="start">Find my course</button></section>`;
-    if (recent.length) h += `<h3>Recent courses</h3><ul class="list">${recent.map(c => `<li><button class="item" data-a="recent" data-id="${esc(c.id)}"><span class="grow"><b>${esc(c.name)}</b><span class="mute small">${c.holes.length} holes · par ${c.holes.reduce((s, x) => s + x.par, 0)}</span></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul>`;
-    const sy = S.sync.url ? (S.sync.err ? 'Not synced: ' + S.sync.err : S.sync.last ? 'Synced ' + ago(S.sync.last) : 'Connected') : 'Not set up: rounds stay on this phone';
+    if (recent.length && canEdit()) h += `<h3>Recent courses</h3><ul class="list">${recent.map(c => `<li><button class="item" data-a="recent" data-id="${esc(c.id)}"><span class="grow"><b>${esc(c.name)}</b><span class="mute small">${c.holes.length} holes · par ${c.holes.reduce((s, x) => s + x.par, 0)}</span></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul>`;
+    const sy = S.sync.url ? (S.sync.admin ? 'Admin · ' : 'View-only · ') + (S.sync.err ? 'not synced: ' + S.sync.err : S.sync.last ? 'synced ' + ago(S.sync.last) : 'connected') : 'Not set up: rounds stay on this phone';
     h += `<ul class="list">
 <li><button class="item" data-a="history"><span class="grow"><b>History &amp; stats</b><span class="mute small">${S.rounds.length} round${S.rounds.length === 1 ? '' : 's'} · handicaps, courses, trends</span></span><span aria-hidden="true">›</span></button></li>
 <li><button class="item" data-a="players"><span class="grow"><b>Players &amp; handicaps</b><span class="mute small">${S.roster.length} player${S.roster.length === 1 ? '' : 's'}</span></span><span aria-hidden="true">›</span></button></li>
-<li><button class="item" data-a="syncpage"><span class="grow"><b>Shared history (Google Sheet)</b><span class="mute small">${esc(sy)}${S.outbox.length ? ` · ${S.outbox.length} waiting to upload` : ''}</span></span><span aria-hidden="true">›</span></button></li></ul>
+<li><button class="item" data-a="syncpage"><span class="grow"><b>Shared history (Google Sheet)</b><span class="mute small">${esc(sy)}${waiting()}</span></span><span aria-hidden="true">›</span></button></li></ul>
 <section class="panel"><h3>Settings</h3>
 <label class="f">Distances</label><div class="seg" style="margin-bottom:12px"><button data-a="units" data-v="yd" aria-pressed="${S.settings.units === 'yd'}">Yards</button><button data-a="units" data-v="m" aria-pressed="${S.settings.units === 'm'}">Metres</button></div>
 <label class="f">Keep the screen on during a round</label><div class="seg"><button data-a="awake" data-v="1" aria-pressed="${S.settings.awake !== false}">On</button><button data-a="awake" data-v="0" aria-pressed="${S.settings.awake === false}">Off</button></div></section>
@@ -240,7 +243,7 @@ ${r.stats ? (st => `<div class="kv"><span>Putts</span><b>${st.pHoles ? st.putts 
     app.innerHTML = `<div class="wrap"><p class="mute small">${esc(fmtDate(r.date))}${r.tee && r.tee !== 'default' ? ' · ' + esc(teeName(r.tee)) + ' tees' : ''}</p><h1>${esc(r.courseName)}</h1>
 <div class="sum">${sums}</div><div class="scroll">${t}</div>
 <p class="mute small legendline">${skinsOn(r) ? 'Shaded score = won the skin on that hole (in that player\'s colour); → = tied, skin carried. ' : ''}${r.players.some(hasNet) ? '• = handicap stroke on that hole. ' : ''}Circle = birdie or better, square = bogey or worse.</p>${skinsOn(r) ? skinsCard(r, past) : ''}
-${past ? `<div class="row"><button class="btn dark" data-a="share" data-id="${esc(r.id)}">Share scores</button><button class="btn" data-a="reopen" data-id="${esc(r.id)}">Edit scores</button><button class="btn danger" data-a="delround" data-id="${esc(r.id)}">Delete round</button></div>`
+${past ? `<div class="row"><button class="btn dark" data-a="share" data-id="${esc(r.id)}">Share scores</button>${canEdit() ? `<button class="btn" data-a="reopen" data-id="${esc(r.id)}">Edit scores</button><button class="btn danger" data-a="delround" data-id="${esc(r.id)}">Delete round</button>` : ''}</div>`
       : `<div class="row"><button class="btn" data-a="resume">Back to hole ${r.holes[r.cur].n}</button><button class="btn" data-a="strokes">Strokes &amp; skin value</button><button class="btn dark" data-a="share">Share scores</button></div><div style="height:10px"></div><button class="btn pri big" data-a="finish">Finish &amp; save round</button>`}</div>`;
   },
 
@@ -573,9 +576,14 @@ async function shareTextOnly(text) {
   try { await navigator.clipboard.writeText(text); toast('Scores copied'); } catch (e) { toast('Could not share on this device'); }
 }
 
+// actions that change the group's data; refused on a view-only phone
+const EDIT_ACTS = new Set(['start', 'recent', 'manual', 'near', 'res', 'reopen', 'delround', 'begin']);
 app.addEventListener('click', e => {
   const b = e.target.closest('[data-a]'); if (!b || b.disabled) return;
-  const f = acts[b.dataset.a]; if (f) { e.preventDefault(); f(b, e); }
+  const f = acts[b.dataset.a]; if (!f) return;
+  e.preventDefault();
+  if (!canEdit() && EDIT_ACTS.has(b.dataset.a)) return toast(VIEW_ONLY);
+  f(b, e);
 });
 app.addEventListener('input', e => {
   const t = e.target;
