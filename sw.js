@@ -1,5 +1,5 @@
 // Offline support: the app itself is cached; course lookups always go to the network.
-const V = 'scorecard-v1';
+const V = 'scorecard-v2';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 const FONTS = /^https:\/\/fonts\.(googleapis|gstatic)\.com\//;
 

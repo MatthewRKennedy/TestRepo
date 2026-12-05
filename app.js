@@ -16,9 +16,10 @@ const S = {
   rounds: store.get('rounds', []),
   setup: store.get('setup', null),
   settings: Object.assign({ units: 'yd', putts: false }, store.get('settings', {})),
+  skinPrefs: Object.assign({ on: true, net: false, carry: true, birdie: true, types: 'Sandy, Greenie, Chip-in, Other', value: '' }, store.get('skinprefs', {})),
   autoPick: false,
 };
-const save = (...keys) => keys.forEach(k => store.set(k, S[k]));
+const save = (...keys) => keys.forEach(k => store.set(k === 'skinPrefs' ? 'skinprefs' : k, S[k]));
 
 let toastT;
 function toast(msg) {
@@ -37,6 +38,19 @@ function ask(msg, ok = 'OK', cancel = 'Cancel') {
       res(!!b && b.dataset.r === '1');
     };
     modal.querySelector('[data-r="1"]').focus();
+  });
+}
+
+function choose(title, opts) {
+  return new Promise(res => {
+    modal.innerHTML = `<div class="dlg" role="dialog" aria-modal="true"><p><b>${esc(title)}</b></p><div class="choices">${opts.map((o, i) => `<button class="btn" data-c="${i}">${esc(o)}</button>`).join('')}</div><button class="btn ghost" data-c="-1" style="width:100%;margin-top:10px">Cancel</button></div>`;
+    modal.hidden = false;
+    modal.onclick = e => {
+      const b = e.target.closest('[data-c]');
+      if (!b && e.target !== modal) return;
+      modal.hidden = true; modal.onclick = null;
+      res(b && +b.dataset.c >= 0 ? opts[+b.dataset.c] : null);
+    };
   });
 }
 
@@ -199,6 +213,36 @@ function totals(r, pi, from = 0, to = r.holes.length) {
   return t;
 }
 const hasHcp = p => isFinite(parseFloat(p.hcp));
+const skinsOn = r => !!(r.skins && r.skins.on && r.players.length > 1);
+const sk = n => n + ' skin' + (n === 1 ? '' : 's');
+function skinsCalc(r) {
+  const k = r.skins, np = r.players.length, nh = r.holes.length;
+  const o = { hole: [], won: Array(np).fill(0), bonus: Array(np).fill(0), cell: r.players.map(() => Array(nh).fill(0)), tags: r.players.map(() => []), carry: 0 };
+  const rc = r.players.map((_, pi) => recv(r, pi));
+  let carry = 0, blocked = false;
+  for (let i = 0; i < nh; i++) {
+    const h = r.holes[i];
+    for (let pi = 0; pi < np; pi++) {
+      const v = r.s[pi][i], list = (r.bx && r.bx[pi][i]) || [];
+      const bird = k.birdie && v != null ? Math.max(0, h.par - v) : 0;
+      const b = list.length + bird;
+      o.bonus[pi] += b; o.cell[pi][i] += b;
+      if (bird) o.tags[pi].push({ n: h.n, t: v - h.par <= -2 ? 'Eagle' : 'Birdie', x: bird });
+      list.forEach(t => o.tags[pi].push({ n: h.n, t, x: 1 }));
+    }
+    const sc = r.s.map((s, pi) => s[i] == null ? null : s[i] - (k.net ? rc[pi][i] : 0));
+    if (blocked || sc.some(v => v == null)) { o.hole.push({ st: 'open', worth: blocked ? null : 1 + carry, carried: carry }); if (k.carry) blocked = true; continue; }
+    const min = Math.min(...sc), win = sc.filter(v => v === min).length === 1 ? sc.indexOf(min) : -1, worth = 1 + carry;
+    if (win >= 0) { o.won[win] += worth; o.cell[win][i] += worth; o.hole.push({ st: 'won', p: win, worth, carried: carry }); carry = 0; }
+    else { o.hole.push({ st: 'tie', worth, carried: carry }); carry = k.carry ? worth : 0; }
+  }
+  o.carry = blocked ? 0 : carry;
+  o.total = o.won.map((w, pi) => w + o.bonus[pi]);
+  const v = parseFloat(String(k.value).replace(/[^0-9.]/g, '')), all = o.total.reduce((a, b) => a + b, 0);
+  o.money = v > 0 ? o.total.map(t => v * (t * np - all)) : null;
+  return o;
+}
+const money = n => (n < 0 ? '−$' : n > 0 ? '+$' : '$') + Math.abs(n).toFixed(Math.abs(n) % 1 ? 2 : 0);
 const courseHole = (r, i) => { const c = S.courses[r.courseId]; return c && c.holes.find(h => h.n === r.holes[i].n); };
 
 /* ---------- GPS while playing ---------- */
@@ -284,7 +328,8 @@ const views = {
 <section class="panel"><h3>Settings</h3>
 <label class="f">Distances</label><div class="seg" style="margin-bottom:12px"><button data-a="units" data-v="yd" aria-pressed="${S.settings.units === 'yd'}">Yards</button><button data-a="units" data-v="m" aria-pressed="${S.settings.units === 'm'}">Metres</button></div>
 <label class="f">Track putts</label><div class="seg"><button data-a="putts" data-v="1" aria-pressed="${S.settings.putts}">On</button><button data-a="putts" data-v="0" aria-pressed="${!S.settings.putts}">Off</button></div></section>
-<p class="foot">Add this app to your home screen: in Safari tap Share → Add to Home Screen; in Chrome tap ⋮ → Install app. Your rounds are saved on this phone.</p></div>`;
+${installEvt ? '<button class="btn dark big" data-a="install" style="margin-bottom:12px">Install app on this phone</button>' : ''}
+<p class="foot">${standalone() ? 'Your rounds are saved on this phone.' : 'Add this app to your home screen: in Chrome tap ⋮ → Add to home screen → Install; in Samsung Internet tap ≡ → Add page to → Home screen; on iPhone use Safari → Share → Add to Home Screen. Your rounds are saved on this phone.'}</p></div>`;
     app.innerHTML = h;
   },
 
@@ -300,6 +345,7 @@ const views = {
   setup() {
     const su = S.setup, c = su && S.courses[su.courseId];
     if (!c) return go('home');
+    su.skins = su.skins || Object.assign({}, S.skinPrefs);
     const spans = spanOpts(c);
     if (!spans.some(o => o.v === su.span)) su.span = spans[0].v;
     const idx = spanIdx(c, su.span);
@@ -317,6 +363,7 @@ ${c.tees.length > 1 ? `<label class="f">Tees</label><div class="seg" style="marg
 <div id="plist">${su.players.map((p, i) => `<div class="prow"><input type="text" data-pf="name" data-i="${i}" value="${esc(p.name)}" placeholder="Name" aria-label="Player ${i + 1} name" autocomplete="off"><input type="text" inputmode="decimal" data-pf="hcp" data-i="${i}" value="${esc(p.hcp)}" placeholder="Hcp" aria-label="Player ${i + 1} handicap"><button class="x" data-a="delp" data-i="${i}" aria-label="Remove player" ${su.players.length < 2 ? 'disabled' : ''}>×</button></div>`).join('')}</div>
 ${su.players.length < 6 ? '<button class="btn ghost" data-a="addp">+ Add player</button>' : ''}
 </section>
+${su.players.length > 1 ? skinsPanel(su.skins) : ''}
 <div class="row"><button class="btn" data-a="edit">Edit scorecard</button><button class="btn pri" data-a="begin">Start round</button></div>${OSM}</div>`;
   },
 
@@ -324,16 +371,20 @@ ${su.players.length < 6 ? '<button class="btn ghost" data-a="addp">+ Add player<
     const r = S.round; if (!r) return go('home');
     const i = r.cur, h = r.holes[i], ch = courseHole(r, i), hasMap = ch && ch.geom && ch.geom.length > 1;
     const last = i === r.holes.length - 1;
+    const SK = skinsOn(r) ? skinsCalc(r) : null, hs = SK && SK.hole[i];
     const rows = r.players.map((p, pi) => {
       const v = r.s[pi][i], t = totals(r, pi), rc = recv(r, pi)[i], pv = r.p[pi][i];
-      const sub = (v != null ? `<b style="display:inline;font-size:14px">${esc(scoreName(v, h.par))}</b> · ` : '') + (t.thru ? `${toPar(t.toPar)} thru ${t.thru}` : 'Even');
-      return `<div class="pl"><div><b>${esc(p.name)} ${rc > 0 ? `<span class="dots" title="${rc} handicap stroke${rc > 1 ? 's' : ''}">${'●'.repeat(rc)}</span>` : ''}</b><span class="sub">${sub}</span></div>
+      const sub = (v != null ? `<b style="display:inline;font-size:14px">${esc(scoreName(v, h.par))}</b> · ` : '') + (t.thru ? `${toPar(t.toPar)} thru ${t.thru}` : 'Even') + (SK ? ` · ${sk(SK.total[pi])}` : '');
+      const bird = SK && r.skins.birdie && v != null && v < h.par ? h.par - v : 0;
+      const skr = SK ? `<div class="skrow">${hs.st === 'won' && hs.p === pi ? `<span class="pill win">Won hole · ${sk(hs.worth)}</span>` : ''}${bird ? `<span class="pill auto">${v - h.par <= -2 ? 'Eagle' : 'Birdie'} +${bird}</span>` : ''}${((r.bx[pi] || [])[i] || []).map((b, bi) => `<button class="pill" data-a="rmsk" data-p="${pi}" data-b="${bi}" aria-label="Remove ${esc(b)} skin">${esc(b)} +1 <span aria-hidden="true">×</span></button>`).join('')}<button class="addsk" data-a="addsk" data-p="${pi}">+ Skin</button></div>` : '';
+      return `<div class="pl ${hs && hs.st === 'won' && hs.p === pi ? 'winner' : ''}"><div><b>${esc(p.name)} ${rc > 0 ? `<span class="dots" title="${rc} handicap stroke${rc > 1 ? 's' : ''}">${'●'.repeat(rc)}</span>` : ''}</b><span class="sub">${sub}</span></div>
 <div class="step"><button data-a="dec" data-p="${pi}" aria-label="${esc(p.name)} one fewer">−</button><button data-a="set" data-p="${pi}" class="val ${v == null ? 'unset' : scoreCls(v - h.par)}" aria-label="${esc(p.name)} score">${v ?? h.par}</button><button data-a="inc" data-p="${pi}" aria-label="${esc(p.name)} one more">+</button></div>
-${S.settings.putts ? `<div class="putts"><span class="mute">Putts</span><div class="step"><button data-a="pdec" data-p="${pi}" aria-label="Fewer putts">−</button><button class="val ${pv == null ? 'unset' : ''}" data-a="pset" data-p="${pi}">${pv ?? 2}</button><button data-a="pinc" data-p="${pi}" aria-label="More putts">+</button></div></div>` : ''}</div>`;
+${S.settings.putts ? `<div class="putts"><span class="mute">Putts</span><div class="step"><button data-a="pdec" data-p="${pi}" aria-label="Fewer putts">−</button><button class="val ${pv == null ? 'unset' : ''}" data-a="pset" data-p="${pi}">${pv ?? 2}</button><button data-a="pinc" data-p="${pi}" aria-label="More putts">+</button></div></div>` : ''}${skr}</div>`;
     }).join('');
     app.innerHTML = `<div class="holev" id="hv">
 <div class="hh"><div class="num"><small>HOLE</small>${h.n}</div><div class="facts"><span><small>Par</small>${h.par}</span>${h.len ? `<span><small>${unit() === 'm' ? 'Metres' : 'Yards'}</small>${conv(h.len)}</span>` : ''}<span><small>Hcp</small>${h.hcp ?? '–'}</span></div><button class="icon" data-a="edit">Edit</button></div>
 ${hasMap ? `<div class="map" id="map">${holeSVG(ch, lastFix)}<div class="dist" id="dist"><small>Waiting for GPS…</small></div></div>` : `<div class="nomap mute">No map of this hole yet, so no GPS yardage. Scoring works as normal.</div>`}
+${SK ? `<div class="skbar">${skinStatus(r, SK, i)}</div>` : ''}
 ${rows}
 <div class="strip" aria-label="Jump to hole">${r.holes.map((x, k) => `<button data-a="jump" data-i="${k}" class="${r.s.every(s => s[k] != null) ? 'done' : ''} ${k === i ? 'cur' : ''}" aria-label="Hole ${x.n}">${x.n}</button>`).join('')}</div>
 <nav class="holenav"><button class="btn" data-a="prev" ${i === 0 ? 'disabled' : ''}>‹ ${i ? 'Hole ' + r.holes[i - 1].n : 'Prev'}</button><button class="btn" data-a="card">Card</button><button class="btn ${r.s.every(s => s[i] != null) ? 'pri' : 'dark'}" data-a="next">${last ? 'Finish' : 'Hole ' + r.holes[i + 1].n + ' ›'}</button></nav></div>`;
@@ -366,7 +417,7 @@ ${hasHcp(p) && x.thru ? `<div class="kv"><span>Net</span><b>${x.net} (${toPar(x.
 ${S.settings.putts && x.putts ? `<div class="kv"><span>Putts</span><b>${x.putts}</b></div>` : ''}</div>`;
     }).join('');
     app.innerHTML = `<div class="wrap"><p class="mute small">${esc(fmtDate(r.date))}${r.tee && r.tee !== 'default' ? ' · ' + esc(teeName(r.tee)) + ' tees' : ''}</p><h1>${esc(r.courseName)}</h1>
-<div class="sum">${sums}</div><div class="scroll">${t}</div>
+<div class="sum">${sums}</div><div class="scroll">${t}</div>${skinsOn(r) ? skinsCard(r, past) : ''}
 ${past ? `<div class="row"><button class="btn dark" data-a="share" data-id="${esc(r.id)}">Share scores</button><button class="btn danger" data-a="delround" data-id="${esc(r.id)}">Delete round</button></div>`
       : `<div class="row"><button class="btn" data-a="resume">Back to hole ${r.holes[r.cur].n}</button><button class="btn dark" data-a="share">Share scores</button></div><div style="height:10px"></div><button class="btn pri big" data-a="finish">Finish &amp; save round</button>`}</div>`;
   },
@@ -395,6 +446,38 @@ ${c.manual ? '' : `<button class="btn ghost" data-a="reload" style="width:100%;m
   },
 };
 
+function skinsCard(r, past) {
+  const SK = skinsCalc(r), k = r.skins;
+  const lead = Math.max(...SK.total);
+  const panels = r.players.map((p, pi) => `<div class="panel ${lead > 0 && SK.total[pi] === lead ? 'lead' : ''}"><b>${esc(p.name)}</b><div class="big">${SK.total[pi]}</div><span class="mute">skin${SK.total[pi] === 1 ? '' : 's'}</span>
+<div class="kv"><span>Won on holes</span><b>${SK.won[pi]}</b></div><div class="kv"><span>Bonus</span><b>${SK.bonus[pi]}</b></div>${SK.money ? `<div class="kv"><span>Settle</span><b>${money(SK.money[pi])}</b></div>` : ''}</div>`).join('');
+  const rows = r.holes.map((h, i) => { const hs = SK.hole[i];
+    const note = hs.st === 'tie' ? ` <small class="mute">${k.carry ? 'carry' : 'tie'}</small>` : '';
+    return `<tr><td${past ? '' : ` class="go" data-a="jump" data-i="${i}"`}>${h.n}${note}</td>${r.players.map((_, pi) => `<td class="${hs.st === 'won' && hs.p === pi ? 'skw' : ''}">${SK.cell[pi][i] || ''}</td>`).join('')}</tr>`; }).join('');
+  const tags = r.players.map((p, pi) => SK.tags[pi].length ? `<li><b>${esc(p.name)}:</b> ${SK.tags[pi].map(x => `${esc(x.t)}${x.x > 1 ? ' ×' + x.x : ''} (${x.n})`).join(', ')}</li>` : '').join('');
+  return `<h2 style="margin-top:8px">Skins</h2><p class="mute small">${k.net ? 'Net' : 'Gross'} scores · ties ${k.carry ? 'carry over' : 'are dropped'}${k.birdie ? ' · birdie bonus on' : ''}${SK.money ? ` · $${esc(String(k.value).replace(/[^0-9.]/g, ''))} a skin` : ''}</p>
+<div class="sum">${panels}</div>
+<div class="scroll"><table class="card skt"><thead><tr><th>Hole</th>${r.players.map(p => `<th>${esc(p.name)}</th>`).join('')}</tr></thead><tbody>${rows}
+<tr class="tot"><td>Total</td>${SK.total.map(x => `<td>${x}</td>`).join('')}</tr></tbody></table></div>
+${SK.carry ? `<p class="mute">${sk(SK.carry)} carried past the last hole and ${SK.carry === 1 ? 'was' : 'were'} not won.</p>` : ''}
+${tags ? `<h3>Bonus skins</h3><ul class="bonus">${tags}</ul><p class="mute small">Hole number in brackets.</p>` : ''}`;
+}
+function skinStatus(r, SK, i) {
+  const hs = SK.hole[i], c = hs.carried ? ` (${hs.carried} carried over)` : '';
+  if (hs.st === 'won') return `<b>${esc(r.players[hs.p].name)}</b> wins ${sk(hs.worth)}${c}`;
+  if (hs.st === 'tie') return r.skins.carry ? `Tied · ${sk(hs.worth)} carry to the next hole` : 'Tied · no skin on this hole';
+  if (hs.worth == null) return 'Skin on this hole: finish scoring the earlier holes first';
+  return `This hole is worth <b>${sk(hs.worth)}</b>${c}`;
+}
+function skinsPanel(k) {
+  const seg = (key, a, b) => `<div class="seg" style="margin-bottom:14px"><button data-a="skset" data-k="${key}" data-v="1" aria-pressed="${!!k[key]}">${a}</button><button data-a="skset" data-k="${key}" data-v="0" aria-pressed="${!k[key]}">${b}</button></div>`;
+  return `<section class="panel"><h3>Skins game</h3>${seg('on', 'Playing skins', 'No skins')}
+${k.on ? `<label class="f">Lowest score wins the hole using</label>${seg('net', 'Net scores', 'Gross scores')}
+<label class="f">When players tie a hole</label>${seg('carry', 'Skin carries over', 'Skin is dropped')}
+<label class="f">Birdie bonus (+1 skin for a birdie, +2 for an eagle)</label>${seg('birdie', 'On', 'Off')}
+<label class="f" for="skt">Extra skins you can add on any hole (comma separated)</label><input type="text" id="skt" data-sk="types" value="${esc(k.types)}" style="margin-bottom:14px">
+<label class="f" for="skv">Value of a skin, optional (each other player pays the winner)</label><input type="text" inputmode="decimal" id="skv" data-sk="value" value="${esc(k.value)}" placeholder="$ per skin">` : ''}</section>`;
+}
 function renderNear() {
   const el = document.getElementById('near'); if (!el) return;
   if (F.status === 'locating' || F.status === 'searching' || F.status === 'idle') {
@@ -432,7 +515,7 @@ async function pickCourse(stub) {
     catch (e) { toast(e.message || 'Could not load that course'); return route(); }
     S.courses[c.id] = c; save('courses');
   }
-  S.setup = { courseId: c.id, tee: c.tees[0] || '', span: '', players: S.players.map(p => ({ name: p.name, hcp: p.hcp })) };
+  S.setup = { courseId: c.id, tee: c.tees[0] || '', span: '', players: S.players.map(p => ({ name: p.name, hcp: p.hcp })), skins: Object.assign({}, S.skinPrefs) };
   save('setup');
   if (location.hash === '#setup') route(); else location.hash = 'setup';
 }
@@ -472,6 +555,10 @@ function shareText(r) {
     lines.push(`${p.name}: ${t.g} (${toPar(t.toPar)})${t.thru < r.holes.length ? ` thru ${t.thru}` : ''}${hasHcp(p) ? ` · net ${t.net} · ${t.pts} pts` : ''}`);
     lines.push('  ' + r.s[pi].map(v => v ?? '-').join(' '));
   });
+  if (skinsOn(r)) {
+    const SK = skinsCalc(r);
+    lines.push('', 'Skins: ' + r.players.map((p, pi) => `${p.name} ${SK.total[pi]}${SK.money ? ' (' + money(SK.money[pi]) + ')' : ''}`).join(', '));
+  }
   return lines.join('\n');
 }
 async function finishRound() {
@@ -503,7 +590,7 @@ const acts = {
   manual() {
     const id = 'manual/' + Date.now().toString(36);
     S.courses[id] = { id, name: 'My course', manual: true, holes: Array.from({ length: 18 }, (_, i) => ({ n: i + 1, par: 4, hcp: null, m: {}, lenM: 0 })), tees: [], mapped: 0, missing: 0 };
-    S.setup = { courseId: id, tee: '', span: '', players: S.players.map(p => ({ name: p.name, hcp: p.hcp })) };
+    S.setup = { courseId: id, tee: '', span: '', players: S.players.map(p => ({ name: p.name, hcp: p.hcp })), skins: Object.assign({}, S.skinPrefs) };
     save('courses', 'setup'); go('edit');
   },
   span: b => { S.setup.span = b.dataset.v; save('setup'); views.setup(); },
@@ -519,8 +606,11 @@ const acts = {
       id: Date.now().toString(36), courseId: c.id, courseName: c.name, date: today(), tee: su.tee,
       holes: idx.map(i => { const h = c.holes[i]; return { n: h.n, par: h.par, hcp: h.hcp, len: holeLen(h, su.tee) }; }),
       players, s: players.map(() => idx.map(() => null)), p: players.map(() => idx.map(() => null)), cur: 0,
+      bx: players.map(() => idx.map(() => [])),
+      skins: Object.assign({}, su.skins, { types: String(su.skins.types).split(',').map(t => t.trim()).filter(Boolean).slice(0, 8) }),
     };
-    S.players = players; c.used = Date.now(); S.setup = null;
+    if (!S.round.skins.types.length) S.round.skins.types = ['Bonus'];
+    S.players = players; S.skinPrefs = su.skins; save('skinPrefs'); c.used = Date.now(); S.setup = null;
     save('round', 'players', 'courses', 'setup'); go('hole');
   },
   set: b => bump(+b.dataset.p, 's', (v, par) => v ?? par),
@@ -530,6 +620,17 @@ const acts = {
   pinc: b => bump(+b.dataset.p, 'p', v => Math.min(9, (v ?? 1) + 1)),
   pdec: b => bump(+b.dataset.p, 'p', v => v == null ? 1 : v <= 0 ? null : v - 1),
   prev: () => moveHole(-1), next: () => moveHole(1),
+  skset: b => { S.setup.skins[b.dataset.k] = b.dataset.v === '1'; save('setup'); views.setup(); },
+  async addsk(b) {
+    const r = S.round, pi = +b.dataset.p, t = await choose(`Extra skin for ${r.players[pi].name} on hole ${r.holes[r.cur].n}`, r.skins.types);
+    if (!t) return;
+    r.bx[pi][r.cur].push(t); save('round');
+    const y = window.scrollY; views.hole(); window.scrollTo(0, y); toast(`${t} skin for ${r.players[pi].name}`);
+  },
+  rmsk(b) {
+    const r = S.round; r.bx[+b.dataset.p][r.cur].splice(+b.dataset.b, 1); save('round');
+    const y = window.scrollY; views.hole(); window.scrollTo(0, y);
+  },
   jump: b => { S.round.cur = +b.dataset.i; save('round'); go('hole'); },
   finish: () => finishRound(),
   share: b => { const r = b.dataset.id ? S.rounds.find(x => x.id === b.dataset.id) : S.round; share(shareText(r)); },
@@ -565,6 +666,7 @@ app.addEventListener('click', e => {
 app.addEventListener('input', e => {
   const t = e.target;
   if (t.dataset.pf && S.setup) { S.setup.players[+t.dataset.i][t.dataset.pf] = t.value; save('setup'); }
+  if (t.dataset.sk && S.setup) { S.setup.skins[t.dataset.sk] = t.value; save('setup'); }
 });
 app.addEventListener('submit', async e => {
   e.preventDefault();
@@ -595,6 +697,11 @@ app.addEventListener('submit', async e => {
   }
 });
 
+let installEvt = null;
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (!location.hash || location.hash === '#home') route(); });
+addEventListener('appinstalled', () => { installEvt = null; toast('Installed. Open Scorecard from your home screen.'); });
+acts.install = async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) {} installEvt = null; route(); };
 if ('serviceWorker' in navigator && location.protocol === 'https:') addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 route();
