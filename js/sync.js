@@ -129,13 +129,14 @@ const waiting = () => S.outbox.length ? (S.sync.url && !S.sync.admin ? ` · ${S.
 const b64e = s => btoa(unescape(encodeURIComponent(s))), b64d = s => decodeURIComponent(escape(atob(s)));
 const inviteLink = () => location.origin + location.pathname + '#join-' + encodeURIComponent(b64e(JSON.stringify({ u: S.sync.url, k: S.sync.key })));
 
-const SETUP_STEPS = `<ol class="steps">
+const SETUP_STEPS = `<p class="mute small">Every screen explained, with what to do if something goes wrong: <a href="https://github.com/MatthewRKennedy/golf-scorecard/blob/claude/golf-scoring-app-klss73/SETUP.md" target="_blank" rel="noopener">the step-by-step setup guide</a>.</p>
+<ol class="steps">
 <li>On a computer, create a new Google Sheet (go to <b>sheets.new</b>) and name it something like <i>Golf rounds</i>.</li>
 <li>In the sheet choose <b>Extensions → Apps Script</b>. Delete the code that's there and paste in the scorecard script: <button class="btn" data-a="copyscript" type="button">Copy the script</button> <span class="mute small">(also in the app's files as <code>google-sheet/Code.gs</code>)</span></li>
-<li>Near the top of the script, change <code>change-this-passphrase</code> to a passphrase for your group (everyone uses it to view), and <code>change-this-admin-password</code> to your own admin password (for keeping score and making changes). Then save.</li>
-<li>Click <b>Deploy → New deployment</b>, choose type <b>Web app</b>, set <i>Execute as</i> <b>Me</b> and <i>Who has access</i> <b>Anyone</b>, then <b>Deploy</b>. Allow the permissions Google asks for.</li>
-<li>Updating the script later? Paste the new version, then <b>Deploy → Manage deployments → Edit → Version: New version → Deploy</b> so the address stays the same.</li>
-<li>Copy the <b>Web app URL</b> it shows and paste it below with the passphrase and your admin password.</li></ol>`;
+<li>Near the top of the script, change <code>change-this-passphrase</code> to a passphrase for your group (everyone uses it to view), and <code>change-this-admin-password</code> to your own admin password (for keeping score and making changes). At least 6 characters each; change only the text between the quote marks, and don't use an apostrophe. Then save.</li>
+<li>Click <b>Deploy → New deployment</b>, choose type <b>Web app</b>, set <i>Execute as</i> <b>Me</b> and <i>Who has access</i> <b>Anyone</b> (not <i>Anyone with Google account</i>), then <b>Deploy</b>. Allow the permissions Google asks for; if it says the app isn't verified, click <b>Advanced → Go to … (unsafe)</b>.</li>
+<li>Copy the <b>Web app URL</b> it shows (it ends in <code>/exec</code>; not the Deployment ID) and paste it below with the passphrase and your admin password.</li></ol>
+<p class="mute small">Updating the script later? Paste the new version, then <b>Deploy → Manage deployments → Edit → Version: New version → Deploy</b> so the address stays the same.</p>`;
 function roastKeysForm() {
   const k = S.sync.recapKeys || {}, st = on => on ? '<b>saved</b>' : 'not set';
   return `<p class="mute small">The roast after each round is written by Claude and read aloud by an ElevenLabs voice. Each key is saved in your Google Sheet's script, never on the phones. Without them you get the built-in joke book and the phone's own voice.</p>
@@ -177,7 +178,7 @@ ${adminPanel()}
 <button class="btn pri" data-a="invite">Share invite link</button></section>
 <details class="panel"><summary>Change or disconnect</summary>` : `<section class="panel"><h3>Got an invite link?</h3><p class="mute">If someone in your group sent you one, paste the whole link (or their whole message) here.</p>
 <form id="joinf" class="search" style="margin:0"><input type="text" id="jl" placeholder="Paste the invite link" aria-label="Invite link" autocomplete="off" inputmode="url"><button class="btn pri">Join</button></form></section>
-<section class="panel"><h3>Or set up your group's history</h3><p class="mute">Once, about 5 minutes, on a computer.</p>` + SETUP_STEPS}
+<section class="panel"><h3>Or set up your group's history</h3><p class="mute">Once, about 15 minutes, best on a computer.</p>` + SETUP_STEPS}
 <form id="syncf"><label class="f" for="su">Web app URL</label><input type="text" id="su" value="${esc(S.sync.url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" style="margin-bottom:10px">
 <label class="f" for="sk">Group passphrase</label><input type="text" id="sk" value="${esc(S.sync.key)}" autocomplete="off" style="margin-bottom:10px">
 <label class="f" for="sa">Admin password <span class="mute">(only if this phone keeps score)</span></label><input type="password" id="sa" autocomplete="current-password" style="margin-bottom:12px">
