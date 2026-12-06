@@ -282,7 +282,9 @@ button.hrbar[aria-pressed="true"] .xtag{color:#fff}
 .nexth{width:100%;margin-top:6px}
 
 /* sunlight mode: black on white, bigger type, heavier lines, whatever the phone's theme */
-html.sun{--bg:#fff;--card:#fff;--ink:#000;--mute:#1e2a23;--line:#6f7d75;--soft:#eef1ef;--under:#b0001f;--over:#0b2a86;color-scheme:light}
+html.sun{--bg:#fff;--card:#fff;--ink:#000;--mute:#1e2a23;--line:#6f7d75;--soft:#eef1ef;--under:#b0001f;--over:#0b2a86;color-scheme:light;
+  --c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c5:#ee7fac;--c6:#008a17;--c7:#6a4ce2;--c8:#ec4647}
+html.sun .better,html.sun .girb.yes{color:#0f6b2c}
 html.sun body{font-size:18px}
 html.sun .small{font-size:16px}
 html.sun .panel,html.sun .pl,html.sun .btn,html.sun .icon,html.sun .step button,html.sun .seg button,html.sun input,html.sun select{border-width:2px;border-color:var(--line)}

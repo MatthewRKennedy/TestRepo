@@ -472,17 +472,18 @@ async function finishRound() {
   const r = S.round, empty = r.holes.filter((_, i) => r.s.every(s => s[i] == null)).length;
   if (!r.s.some(s => s.some(v => v != null))) {
     if (!await ask('No scores entered. Discard this round?', 'Discard')) return;
-    S.round = null; save('round'); return go('home');
+    S.round = null; undoReset(); save('round'); return go('home');
   }
   // holes where only some players have a score: skins can't be settled there
   const gaps = r.holes.map((h, i) => ({ n: h.n, who: r.players.filter((_, pi) => r.s[pi][i] == null).map(p => p.name) }))
     .filter((g, i) => g.who.length && g.who.length < r.players.length);
   if (gaps.length) {
     const list = gaps.slice(0, 3).map(g => `hole ${g.n} (${g.who.join(', ')})`).join(', ') + (gaps.length > 3 ? ` and ${gaps.length - 3} more` : '');
-    const why = skinsOn(r) ? (r.skins.carry ? ' Skins stop at the first of these holes, so nothing after it is paid out.' : ' Nobody wins the skin on those holes.') : '';
+    const why = (skinsOn(r) ? (r.skins.carry ? ' Skins stop at the first of these holes, so nothing after it is paid out.' : ' Nobody wins the skin on those holes.') : '')
+      + (sideOn(r) && amt(r.side.nassau) ? ' Nassau bets that include them aren\'t paid.' : '');
     if (!await ask(`Missing scores: ${list}.${why} Save the round anyway?`, 'Save round')) { r.cur = r.holes.findIndex(h => h.n === gaps[0].n); save('round'); return go('hole'); }
   } else if (empty && !await ask(`${empty} hole${empty > 1 ? 's have' : ' has'} no score. Finish and save anyway?`, 'Save round')) return;
-  r.updated = Date.now(); delete r.reopened; S.rounds = S.rounds.filter(x => x.id !== r.id); S.rounds.unshift(r); sortRounds(); S.round = null;
+  r.updated = Date.now(); delete r.reopened; S.rounds = S.rounds.filter(x => x.id !== r.id); S.rounds.unshift(r); sortRounds(); S.round = null; undoReset();
   if (!S.outbox.includes(r.id)) S.outbox.push(r.id);
   save('rounds', 'round', 'outbox');
   toast('Round saved'); go('card-' + r.id); syncNow(true);
@@ -524,7 +525,7 @@ const acts = {
   reopen(b) {
     if (S.round) return toast('Finish the round in progress first');
     const r = S.rounds.find(x => x.id === b.dataset.id); if (!r) return;
-    S.rounds = S.rounds.filter(x => x !== r); r.reopened = true; r.cur = 0; S.round = r;
+    S.rounds = S.rounds.filter(x => x !== r); r.reopened = true; r.cur = 0; S.round = r; undoReset();
     ['bx', 'fw', 'p'].forEach(k => { r[k] = r[k] || r.players.map(() => r.holes.map(() => k === 'bx' ? [] : null)); });
     save('rounds', 'round'); toast('Round reopened. Fix scores, then Finish & save.'); go('card');
   },
@@ -552,8 +553,9 @@ const acts = {
       skins: Object.assign({}, su.skins, { net: true, types: String(su.skins.types).split(',').map(t => t.trim()).filter(Boolean).slice(0, 8) }),
     };
     if (!S.round.skins.types.length) S.round.skins.types = ['Bonus'];
-    const sd = su.side || {}; S.round.side = { nassau: String(sd.nassau || '').trim(), ctp: String(sd.ctp || '').trim(), presses: [], ctpWin: {} };
-    S.sidePrefs = { nassau: S.round.side.nassau, ctp: S.round.side.ctp }; save('sidePrefs');
+    const sd = (players.length > 1 && su.side) || {}; S.round.side = { nassau: String(sd.nassau || '').trim(), ctp: String(sd.ctp || '').trim(), presses: [], ctpWin: {} };
+    if (players.length > 1 && su.side) { S.sidePrefs = { nassau: S.round.side.nassau, ctp: S.round.side.ctp }; save('sidePrefs'); }
+    undoReset();
     S.players = players.map(p => ({ name: p.name, hcp: p.hcp })); S.skinPrefs = su.skins; S.settings.stats = !!su.stats; save('skinPrefs', 'settings');
     players.forEach(p => rosterAdd(p.name)); GPS.offer = -1; GPS.dismissed = -1; c.used = Date.now(); S.setup = null;
     save('round', 'players', 'courses', 'setup'); go('hole');

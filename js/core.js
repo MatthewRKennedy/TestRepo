@@ -128,6 +128,44 @@ function hcpNet(r, pi, t = totals(r, pi)) {
   r.holes.forEach((_, i) => { const v = r.s[pi][i]; if (v != null) n += v - rc[i]; });
   return n;
 }
+// Rounds and courses from the shared sheet were written by other phones: make every number a number,
+// every flag a flag and every label a string before anything renders them. Returns null if it isn't a round.
+const numOr = (v, d = null) => { if (v == null || v === '' || typeof v === 'boolean') return d; const x = Number(v); return isFinite(x) ? x : d; };
+const intOr = (v, d = null) => { const x = numOr(v, d); return x == null ? x : Math.round(x); };
+const strOf = v => v == null ? '' : String(v);
+function normRound(r) {
+  if (!r || typeof r !== 'object' || r.id == null || !Array.isArray(r.holes) || !Array.isArray(r.players) || !r.holes.length || !r.players.length) return null;
+  const holes = r.holes.slice(0, 36).map((h, i) => ({ n: intOr(h && h.n, i + 1), par: Math.min(7, Math.max(2, intOr(h && h.par, 4))), hcp: intOr(h && h.hcp), len: numOr(h && h.len, 0) }));
+  const n = holes.length, players = r.players.slice(0, 8).map(p => ({ name: strOf(p && p.name).slice(0, 40), hcp: strOf(p && p.hcp).slice(0, 8), strokes: strOf(p && p.strokes).slice(0, 8), sauto: p && p.sauto === false ? false : undefined }));
+  const grid = (g, f) => players.map((_, pi) => holes.map((__, i) => f(Array.isArray(g) && Array.isArray(g[pi]) ? g[pi][i] : null)));
+  const rec = x => x && typeof x === 'object' && x.text != null ? { text: strOf(x.text).slice(0, 4000), narrator: strOf(x.narrator).slice(0, 20), ai: !!x.ai, audio: !!x.audio, at: numOr(x.at, 0) } : undefined;
+  const k = r.skins || {}, sd = r.side;
+  const out = { id: strOf(r.id).slice(0, 60), courseId: strOf(r.courseId), courseName: strOf(r.courseName).slice(0, 120), date: /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : '2000-01-01', tee: strOf(r.tee).slice(0, 30),
+    holes, players, s: grid(r.s, v => { const x = intOr(v); return x == null || x < 1 || x > 30 ? null : x; }), p: grid(r.p, v => { const x = intOr(v); return x == null || x < 0 || x > 15 ? null : x; }),
+    fw: grid(r.fw, v => v === true ? true : v === false ? false : null), bx: grid(r.bx, v => Array.isArray(v) ? v.slice(0, 10).map(t => strOf(t).slice(0, 30)) : []),
+    cur: Math.min(n - 1, Math.max(0, intOr(r.cur, 0))), stats: !!r.stats, updated: numOr(r.updated, 0),
+    rating: r.rating && numOr(r.rating.cr) && numOr(r.rating.slope) ? { cr: numOr(r.rating.cr), slope: numOr(r.rating.slope) } : null,
+    skins: { on: !!k.on, net: k.net !== false, carry: !!k.carry, birdie: !!k.birdie, value: strOf(k.value).slice(0, 10), types: Array.isArray(k.types) ? k.types.slice(0, 8).map(t => strOf(t).slice(0, 30)) : [] } };
+  if (sd && typeof sd === 'object') {
+    const ctpWin = {};
+    Object.entries(sd.ctpWin || {}).forEach(([i, w]) => { const a = intOr(i), b = intOr(w); if (a != null && a >= 0 && a < n && b != null && b >= 0 && b < players.length) ctpWin[a] = b; });
+    out.side = { nassau: strOf(sd.nassau).slice(0, 10), ctp: strOf(sd.ctp).slice(0, 10), ctpWin,
+      presses: (Array.isArray(sd.presses) ? sd.presses : []).slice(0, 20).filter(p => p && ['front', 'back', 'all'].includes(p.seg) && intOr(p.from) > 0 && intOr(p.from) < n).map(p => ({ seg: p.seg, from: intOr(p.from) })) };
+  }
+  if (rec(r.recap)) out.recap = rec(r.recap);
+  if (rec(r.pre)) out.pre = rec(r.pre);
+  if (r.hr && typeof r.hr === 'object') { out.hr = {}; Object.entries(r.hr).forEach(([i, x]) => { const k = intOr(i); if (k != null && k >= 0 && k < n && rec(x)) out.hr[k] = rec(x); }); }
+  if (r.hn) out.hn = strOf(r.hn).slice(0, 20);
+  return out;
+}
+function normCourse(c) {
+  if (!c || typeof c !== 'object' || c.id == null || !Array.isArray(c.holes)) return null;
+  const rating = {};
+  Object.entries(c.rating || {}).forEach(([t, v]) => { if (v && numOr(v.cr) && numOr(v.slope)) rating[strOf(t).slice(0, 30)] = { cr: numOr(v.cr), slope: numOr(v.slope) }; });
+  return Object.assign({}, c, { id: strOf(c.id), name: strOf(c.name).slice(0, 120), manual: !!c.manual, updated: numOr(c.updated, 0), rating,
+    tees: Array.isArray(c.tees) ? c.tees.slice(0, 12).map(t => strOf(t).slice(0, 30)) : [],
+    holes: c.holes.slice(0, 36).map((h, i) => { const m = {}; Object.entries((h && h.m) || {}).forEach(([t, v]) => { if (numOr(v)) m[strOf(t).slice(0, 30)] = numOr(v); }); return { n: intOr(h && h.n, i + 1), par: Math.min(7, Math.max(2, intOr(h && h.par, 4))), hcp: intOr(h && h.hcp), m, lenM: numOr(h && h.lenM, 0) }; }) });
+}
 const skinsOn = r => !!(r.skins && r.skins.on && r.players.length > 1);
 const sk = n => n + ' skin' + (n === 1 ? '' : 's');
 function skinsCalc(r) {

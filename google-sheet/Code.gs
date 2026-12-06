@@ -74,20 +74,21 @@ function handle_(req) {
   }
   const writes = ['rounds', 'courses', 'players', 'deletes'].some(function (k) { return (req[k] || []).length; }) || ownerOnly;
   if (writes && !admin) return { ok: false, code: 'viewonly', error: 'this phone is view-only; sign in as admin to make changes' };
-  if (req.newAdmin !== undefined) {
-    if (typeof req.newAdmin !== 'string' || req.newAdmin.length < 4) return { ok: false, error: 'the admin password needs at least 4 characters' };
-    props.setProperty('adminHash', hash_(String(req.newAdmin)));
-  }
-  if (req.newScorer !== undefined) {
-    if (typeof req.newScorer !== 'string') return { ok: false, error: 'bad scorer password' };
-    if (req.newScorer === '') props.deleteProperty('scorerHash');
-    else if (req.newScorer.length < 4) return { ok: false, error: 'the scorer password needs at least 4 characters' };
-    else if (hash_(req.newScorer) === adminHash) return { ok: false, error: 'use a different password from the admin password' };
-    else props.setProperty('scorerHash', hash_(req.newScorer));
-  }
-  if (req.newKey !== undefined) {
-    if (typeof req.newKey !== 'string' || req.newKey.trim().length < 4) return { ok: false, error: 'the group passphrase needs at least 4 characters' };
-    props.setProperty('viewKey', String(req.newKey).trim());
+  // password and passphrase changes: check them all first, then save, so a bad one changes nothing
+  if (ownerOnly && req.action !== 'setkeys') {
+    const has = function (k) { return req[k] !== undefined; };
+    const nextAdmin = has('newAdmin') ? req.newAdmin : null, nextScorer = has('newScorer') ? req.newScorer : null, nextKey = has('newKey') ? req.newKey : null;
+    if (has('newAdmin') && (typeof nextAdmin !== 'string' || nextAdmin.length < 4)) return { ok: false, error: 'the admin password needs at least 4 characters' };
+    if (has('newScorer') && (typeof nextScorer !== 'string' || (nextScorer !== '' && nextScorer.length < 4))) return { ok: false, error: 'the scorer password needs at least 4 characters' };
+    if (has('newKey') && (typeof nextKey !== 'string' || nextKey.trim().length < 4)) return { ok: false, error: 'the group passphrase needs at least 4 characters' };
+    const aHash = has('newAdmin') ? hash_(nextAdmin) : adminHash;
+    const sHash = has('newScorer') ? (nextScorer ? hash_(nextScorer) : '') : (props.getProperty('scorerHash') || '');
+    const key = has('newKey') ? nextKey.trim() : viewKey;
+    if (sHash && sHash === aHash) return { ok: false, error: 'the admin and scorer passwords must be different' };
+    if (aHash === hash_(key) || (sHash && sHash === hash_(key))) return { ok: false, error: 'passwords must be different from the group passphrase, which is in the invite link' };
+    if (has('newAdmin')) props.setProperty('adminHash', aHash);
+    if (has('newScorer')) { if (sHash) props.setProperty('scorerHash', sHash); else props.deleteProperty('scorerHash'); }
+    if (has('newKey')) props.setProperty('viewKey', key);
   }
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -102,7 +103,7 @@ function handle_(req) {
     const recaps = ss.getSheetByName('Recaps');
     (req.deletes || []).forEach(function (id) { removeRows_(data, 0, id); removeRows_(scores, idCol, id); if (recaps) removeRows_(recaps, 0, id); });
     (req.rounds || []).forEach(function (r) {
-      if (!r || !r.id || typeof r.json !== 'string' || r.json.length > 49000) return;
+      if (!r || !r.id || typeof r.json !== 'string' || r.json.length > 49000 || !roundOk_(r.json, r.id)) return;
       if (!upsert_(data, r.id, [String(r.id), Number(r.updated) || 0, r.json], true)) return;
       removeRows_(scores, idCol, r.id);
       (r.rows || []).forEach(function (row) {
@@ -124,6 +125,23 @@ function handle_(req) {
   }
 }
 
+// A round from a phone must look like a round: numbers where the app expects numbers, so nothing
+// a phone uploads can be drawn as anything but data on another phone.
+function roundOk_(json, id) {
+  let r; try { r = JSON.parse(json); } catch (e) { return false; }
+  const num = function (v) { return v === null || v === undefined || (typeof v === 'number' && isFinite(v)); };
+  const grid = function (g, f) { return g === undefined || (Array.isArray(g) && g.every(function (row) { return Array.isArray(row) && row.every(f); })); };
+  if (!r || String(r.id) !== String(id) || !Array.isArray(r.holes) || !Array.isArray(r.players)) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date || '')) return false;
+  if (!r.holes.every(function (h) { return h && num(h.n) && num(h.par) && num(h.hcp) && num(h.len); })) return false;
+  if (!grid(r.s, num) || !grid(r.p, num) || !grid(r.fw, function (v) { return v === null || typeof v === 'boolean'; })) return false;
+  if (r.side) {
+    const w = r.side.ctpWin || {};
+    if (!Object.keys(w).every(function (k) { return /^\d+$/.test(k) && num(w[k]); })) return false;
+    if (!(r.side.presses || []).every(function (p) { return p && ['front', 'back', 'all'].indexOf(p.seg) >= 0 && num(p.from); })) return false;
+  }
+  return true;
+}
 function hash_(s) {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, 'golf-scorecard:' + s, Utilities.Charset.UTF_8)
     .map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');

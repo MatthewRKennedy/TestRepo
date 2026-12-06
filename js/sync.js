@@ -72,7 +72,8 @@ function mergeRemote(j) {
   // a round this phone got from the sheet but the sheet no longer has was deleted on another phone
   S.rounds = S.rounds.filter(r => !r.synced || remote.has(String(r.id)) || S.outbox.includes(r.id));
   for (const [id, x] of remote) {
-    let r; try { r = JSON.parse(x.json); } catch (e) { continue; }
+    let r; try { r = normRound(JSON.parse(x.json)); } catch (e) { continue; }
+    if (!r || r.id !== id) continue;
     if (S.delbox.includes(id) || (S.round && String(S.round.id) === id)) continue;
     const i = S.rounds.findIndex(q => String(q.id) === id);
     if (i < 0) S.rounds.push(Object.assign(r, { synced: true }));
@@ -80,7 +81,8 @@ function mergeRemote(j) {
     else { S.rounds[i].synced = true; if (S.sync.admin && !S.outbox.includes(S.rounds[i].id)) S.outbox.push(S.rounds[i].id); } // ours is newer: send it back up
   }
   for (const x of j.courses || []) {
-    let rc; try { rc = JSON.parse(x.json); } catch (e) { continue; }
+    let rc; try { rc = normCourse(JSON.parse(x.json)); } catch (e) { continue; }
+    if (!rc) continue;
     const lc = S.courses[rc.id];
     if (!lc) { S.courses[rc.id] = Object.assign(rc, { nogeo: !rc.manual, pushed: rc.updated }); continue; }
     if ((rc.updated || 0) <= (lc.updated || 0)) continue;
@@ -90,6 +92,8 @@ function mergeRemote(j) {
   }
   for (const x of j.players || []) {
     let rp; try { rp = JSON.parse(x.json); } catch (e) { continue; }
+    if (!rp || typeof rp.key !== 'string') continue;
+    rp = { key: rp.key.slice(0, 40), name: strOf(rp.name).slice(0, 40), official: numOr(rp.official) == null ? '' : String(numOr(rp.official)), removed: !!rp.removed, updated: numOr(rp.updated, 0) };
     const lp = S.roster.find(p => p.key === rp.key);
     if (!lp) S.roster.push({ key: rp.key, name: rp.name, official: rp.official || '', removed: !!rp.removed, updated: rp.updated, pushed: rp.updated });
     else if ((rp.updated || 0) > (lp.updated || 0)) Object.assign(lp, { name: rp.name, official: rp.official || '', removed: !!rp.removed, updated: rp.updated, pushed: rp.updated });

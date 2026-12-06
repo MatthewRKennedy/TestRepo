@@ -22,7 +22,8 @@ function betResult(r, a, b, A) {
   const rel = r.players.map((_, pi) => { const rc = recv(r, pi); let d = 0, n = 0; for (let i = a; i < b; i++) { const v = r.s[pi][i]; if (v != null) { d += v - rc[i] - r.holes[i].par; n++; } } return { d, n }; });
   const done = rel.every(x => x.n === b - a), started = rel.some(x => x.n);
   const lo = Math.min(...rel.map(x => x.d)), win = rel.map((x, pi) => x.d === lo ? pi : -1).filter(pi => pi >= 0);
-  const money = done ? r.players.map((_, pi) => cents(win.includes(pi) ? A * np / win.length - A : -A)) : null;
+  const pot = Math.round(A * 100) * np, share = Math.floor(pot / win.length), extra = pot - share * win.length;
+  const money = done ? r.players.map((_, pi) => { const w = win.indexOf(pi); return w < 0 ? -A : (share + (w < extra ? 1 : 0)) / 100 - A; }).map(cents) : null;
   const second = Math.min(...rel.filter((_, pi) => !win.includes(pi)).map(x => x.d));
   return { done, started, win, by: isFinite(second) ? second - lo : 0, money, rel: rel.map(x => x.d) };
 }
@@ -87,11 +88,11 @@ function sideCard(r, past) {
   const firstOpen = s => { for (let i = s.a; i < s.b; i++) if (r.s.some(x => x[i] == null)) return i; return -1; };
   const presses = past || !X.A ? '' : nassauSegs(r).map(s => {
     const i = firstOpen(s); if (i <= s.a || (r.side.presses || []).some(p => p.seg === s.id && p.from === i)) return '';
-    return `<button class="btn ghost" data-a="press" data-seg="${s.id}" data-i="${i}">Press ${s.id === 'all' ? 'the overall' : 'the ' + s.name.toLowerCase()} from hole ${r.holes[i].n}</button>`;
+    return `<button class="btn ghost" data-a="press" data-seg="${esc(s.id)}" data-i="${i}">Press ${s.id === 'all' ? 'the overall' : 'the ' + s.name.toLowerCase()} from hole ${esc(r.holes[i].n)}</button>`;
   }).join('');
   return `<h2 style="margin-top:8px">Side bets</h2><p class="mute small">${X.A ? `Nassau ${dollars(X.A)} a bet, low net wins, ties split` : ''}${X.A && X.C ? ' · ' : ''}${X.C ? `closest to the pin ${dollars(X.C)}` : ''}</p>
 <ul class="list bets">${X.bets.map(b => `<li class="item"><span class="grow"><b>${esc(b.name)}</b><span class="small">${status(b)}</span></span></li>`).join('')}
-${X.ctp.map(c => `<li class="item"><span class="grow"><b>Closest to the pin · hole ${c.n}</b><span class="small">${c.w != null ? `<b>${nm(c.w)}</b> +${dollars(X.C * (r.players.length - 1))}` : '<span class="mute">not picked</span>'}</span></span></li>`).join('')}</ul>
+${X.ctp.map(c => `<li class="item"><span class="grow"><b>Closest to the pin · hole ${esc(c.n)}</b><span class="small">${c.w != null ? `<b>${nm(c.w)}</b> +${dollars(X.C * (r.players.length - 1))}` : '<span class="mute">not picked</span>'}</span></span></li>`).join('')}</ul>
 ${presses ? `<div class="row" style="margin-bottom:12px">${presses}</div>` : ''}`;
 }
 function settleCard(r) {
@@ -106,6 +107,7 @@ ${lines.length ? `<ul class="pay">${lines.map(l => `<li>${esc(l)}</li>`).join(''
 const UNDO = { rid: null, stack: [] };
 function undoPush(r, u) { if (UNDO.rid !== r.id) { UNDO.rid = r.id; UNDO.stack = []; } UNDO.stack.push(u); if (UNDO.stack.length > 40) UNDO.stack.shift(); }
 const canUndo = r => !!r && UNDO.rid === r.id && UNDO.stack.length > 0;
+const undoReset = () => { UNDO.rid = null; UNDO.stack = []; };
 function undoLast() {
   const r = S.round; if (!canUndo(r)) return;
   const u = UNDO.stack.pop(), moved = r.cur !== u.i;
@@ -205,11 +207,11 @@ function seasonView() {
   const best = tb.filter(x => x.best).sort((a, b) => a.best.g - b.best.g)[0], wins = tb.filter(x => x.wins).sort((a, b) => b.wins - a.wins)[0];
   const mname = m => new Date(2000, +m - 1, 1).toLocaleDateString(undefined, { month: 'long' });
   app.innerHTML = `<div class="wrap">${tabs('season')}<h1>Season</h1>
-<div class="two" style="margin-bottom:14px"><div><label class="f" for="sy">Season</label><select id="sy" data-se="year">${years.map(y => `<option ${y === SEA.year ? 'selected' : ''}>${y}</option>`).join('')}<option value="all" ${SEA.year === 'all' ? 'selected' : ''}>All time</option></select></div>
-${months.length > 1 ? `<div><label class="f" for="sm">Month</label><select id="sm" data-se="month"><option value="">Whole year</option>${months.map(m => `<option value="${m}" ${m === SEA.month ? 'selected' : ''}>${mname(m)}</option>`).join('')}</select></div>` : ''}</div>
+<div class="two" style="margin-bottom:14px"><div><label class="f" for="sy">Season</label><select id="sy" data-se="year">${years.map(y => `<option value="${esc(y)}" ${y === SEA.year ? 'selected' : ''}>${esc(y)}</option>`).join('')}<option value="all" ${SEA.year === 'all' ? 'selected' : ''}>All time</option></select></div>
+${months.length > 1 ? `<div><label class="f" for="sm">Month</label><select id="sm" data-se="month"><option value="">Whole year</option>${months.map(m => `<option value="${esc(m)}" ${m === SEA.month ? 'selected' : ''}>${esc(mname(m))}</option>`).join('')}</select></div>` : ''}</div>
 ${rs.length ? `<p class="mute">${esc(seasonLabel())}: ${rs.length} round${rs.length > 1 ? 's' : ''}.</p>
 <div class="sum">${paid ? top('Top earner', byMoney[0], money(byMoney[0].money)) + (byMoney[byMoney.length - 1].money < 0 ? top('Biggest donor', byMoney[byMoney.length - 1], money(byMoney[byMoney.length - 1].money)) : '') : ''}
-${top('Most skins', bySkins[0], bySkins[0] ? bySkins[0].skins : '')}${top('Best round', best, best ? best.best.g : '', best ? esc(shortDate(best.best.date)) : '')}${top('Low round most often', wins, wins ? wins.wins + '×' : '')}</div>
+${top('Most skins', bySkins[0], bySkins[0] ? bySkins[0].skins : '')}${top('Best round', best, best ? esc(best.best.g) : '', best ? esc(shortDate(best.best.date)) : '')}${top('Low round most often', wins, wins ? wins.wins + '×' : '')}</div>
 <div class="scroll"><table class="card skt season"><thead><tr><th>Player</th><th>Rnds</th><th>Avg</th><th>Low</th><th>Skins</th>${paid ? '<th>$</th>' : ''}</tr></thead><tbody>
 ${tb.map(x => `<tr><td>${dot(x.key)} ${esc(x.name)}</td><td>${x.n}</td><td>${x.avg != null ? f1(x.avg) : '–'}</td><td>${x.wins || ''}</td><td>${x.skins || ''}</td>${paid ? `<td class="${x.money > 0 ? 'pos' : x.money < 0 ? 'neg' : ''}">${x.paid ? money(x.money) : ''}</td>` : ''}</tr>`).join('')}</tbody></table></div>
 <p class="mute small">Avg = full 18-hole rounds. Low = times they had the lowest score in the group. $ = skins and side bets.</p>
