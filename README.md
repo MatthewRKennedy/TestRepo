@@ -1,5 +1,9 @@
 # Golf Scorecard
 
+**Open the app: https://matthewrkennedy.github.io/golf-scorecard/**
+
+**Setting it up, installing it and sending it to your group: see [SETUP.md](SETUP.md)** (step by step).
+
 A phone app (installable web app) for keeping score with your group. Open it on the course and it:
 
 - **Finds the course you're on** from your phone's GPS and loads the scorecard (holes, pars, stroke index, yardages per tee) from OpenStreetMap.
@@ -26,11 +30,13 @@ A phone app (installable web app) for keeping score with your group. Open it on 
 
 ## Install on your phone
 
-**Samsung Galaxy / Android (Chrome):** open the app's address, then tap **Install app on this phone** (or ⋮ → *Add to home screen* → *Install*).
+**Samsung Galaxy / Android (Chrome):** open **https://matthewrkennedy.github.io/golf-scorecard/**, then tap **Install app on this phone** (or ⋮ → *Add to home screen* → *Install*).
 **Samsung Internet:** tap ≡ → *Add page to* → *Home screen*.
 **iPhone (Safari):** tap Share → *Add to Home Screen*.
 
 Then open **Scorecard** from your home screen and tap **Allow** when it asks for your location.
+
+Got an invite link but the home-screen app isn't connected (common on iPhones, where a home-screen app has its own storage)? Open **Shared history** and paste the link into **Got an invite link?**.
 
 ## Shared history (Google Sheet) — one-time setup
 
@@ -53,4 +59,4 @@ Course data comes from [OpenStreetMap](https://www.openstreetmap.org), so covera
 
 ## Files
 
-Plain HTML/CSS/JavaScript, no build step: `index.html`, `app.css`, `js/` (`core.js` state and scoring, `osm.js` course lookup, `stats.js` history/handicaps/trends, `sync.js` Google Sheet, `share.js` scorecard picture, `recap.js` roasts, `bets.js` side bets, settle-up, undo, season and sunlight mode, `app.js` screens), `sw.js` (offline cache), `manifest.webmanifest`, icons, and `google-sheet/Code.gs`. When you change the app, bump `V` in `sw.js` so phones pick up the new version.
+Hosted free on GitHub Pages from the `claude/golf-scoring-app-klss73` branch of **MatthewRKennedy/golf-scorecard** (Settings → Pages); pushing to that branch updates the live app. Plain HTML/CSS/JavaScript, no build step: `index.html`, `app.css`, `js/` (`core.js` state and scoring, `osm.js` course lookup, `stats.js` history/handicaps/trends, `sync.js` Google Sheet, `share.js` scorecard picture, `recap.js` roasts, `bets.js` side bets, settle-up, undo, season and sunlight mode, `app.js` screens), `sw.js` (offline cache), `manifest.webmanifest`, icons, and `google-sheet/Code.gs`. When you change the app, bump `V` in `sw.js` so phones pick up the new version.

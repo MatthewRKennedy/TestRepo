@@ -175,7 +175,9 @@ ${on ? `<section class="panel"><p><b>${S.sync.err ? 'Not synced' : 'Connected'}<
 ${adminPanel()}
 <section class="panel"><h3>Invite your group</h3><p class="mute">Send this link to your playing partners. Opening it on their phone connects their app to the same history, <b>view-only</b>: they can see everything but can't change anything. The link doesn't include the admin password.</p>
 <button class="btn pri" data-a="invite">Share invite link</button></section>
-<details class="panel"><summary>Change or disconnect</summary>` : '<section class="panel"><h3>Set it up once (about 5 minutes)</h3>' + SETUP_STEPS}
+<details class="panel"><summary>Change or disconnect</summary>` : `<section class="panel"><h3>Got an invite link?</h3><p class="mute">If someone in your group sent you one, paste the whole link (or their whole message) here.</p>
+<form id="joinf" class="search" style="margin:0"><input type="text" id="jl" placeholder="Paste the invite link" aria-label="Invite link" autocomplete="off" inputmode="url"><button class="btn pri">Join</button></form></section>
+<section class="panel"><h3>Or set up your group's history</h3><p class="mute">Once, about 5 minutes, on a computer.</p>` + SETUP_STEPS}
 <form id="syncf"><label class="f" for="su">Web app URL</label><input type="text" id="su" value="${esc(S.sync.url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" style="margin-bottom:10px">
 <label class="f" for="sk">Group passphrase</label><input type="text" id="sk" value="${esc(S.sync.key)}" autocomplete="off" style="margin-bottom:10px">
 <label class="f" for="sa">Admin password <span class="mute">(only if this phone keeps score)</span></label><input type="password" id="sa" autocomplete="current-password" style="margin-bottom:12px">
@@ -262,6 +264,12 @@ const syncActs = {
 document.addEventListener('submit', e => {
   const id = e.target.id, val = x => document.getElementById(x).value;
   if (id === 'syncf') { e.preventDefault(); connect(val('su'), val('sk'), val('sa') || S.sync.admin); }
+  if (id === 'joinf') {
+    // the invite is everything after "#join-", wherever the app was opened from; a pasted chat message works too
+    e.preventDefault(); const m = val('jl').match(/#join-([A-Za-z0-9%_.~=+\/-]+)/);
+    if (!m) return toast('That isn\'t an invite link. It should contain "#join-"');
+    location.hash = 'join-' + m[1];
+  }
   if (id === 'keysf') {
     e.preventDefault(); const a = val('ak').trim(), k = val('ek').trim(), body = {};
     if (a) { if (!/^sk-ant-/.test(a)) return toast('Anthropic keys start with sk-ant-'); body.anthropicKey = a; }
