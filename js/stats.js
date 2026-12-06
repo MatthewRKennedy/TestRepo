@@ -58,7 +58,7 @@ ${ps.length ? `<ul class="list">${rows}</ul>` : ''}
 ${canEdit() ? '<form id="addpf" class="search"><input type="text" id="newp" placeholder="Add a player by name" aria-label="New player name" autocomplete="off"><button class="btn dark">Add</button></form>' : ''}${syncLine()}</div>`;
 }
 function playerView(key) {
-  const p = S.roster.find(x => x.key === key && !x.removed); if (!p) return go('players');
+  const p = S.roster.find(x => x.key === key && !x.removed); if (!p) return redirect('players');
   const recs = recordsWithIndex(key).reverse(); // newest first
   const s18 = recs.filter(x => x.n === 18 && x.full), ix = playerIndex(key);
   const last20 = recs.filter(x => x.diff != null).slice(0, 20), used = new Set();
@@ -66,7 +66,7 @@ function playerView(key) {
   const st = recs.reduce((o, x) => { if (x.r.stats) { if (x.st.pHoles === x.n) o.p.push(x.st.putts * 18 / x.n); o.f += x.st.fir; o.fn += x.st.firN; o.g += x.st.gir; o.gn += x.st.girN; } return o; }, { p: [], f: 0, fn: 0, g: 0, gn: 0 });
   const skins = recs.filter(x => x.skins != null);
   const tile = (l, v, sub = '') => `<div class="panel"><span class="mute small">${l}</span><div class="big">${v}</div>${sub ? `<span class="mute small">${sub}</span>` : ''}</div>`;
-  const byCourse = {};
+  const byCourse = dict();
   recs.forEach(x => { const c = byCourse[x.courseId] = byCourse[x.courseId] || { name: x.course, id: x.courseId, n: 0, s18: [], tp: [] }; c.n++; if (x.n === 18 && x.full) c.s18.push(x.t.g); if (x.full) c.tp.push(x.t.toPar * 18 / x.n); });
   const off = p.official;
   app.innerHTML = `<div class="wrap">${tabs('players')}<p class="mute small"><a href="#players">All players</a></p><h1>${dot(key)} ${esc(p.name)}</h1>
@@ -81,9 +81,9 @@ ${!canEdit() ? (off ? `<p class="panel">Official handicap index: <b>${esc(off)}<
 <p class="mute small" style="margin:6px 0 0">If set, round setup uses this instead of the calculated index. Leave blank to use the calculated one.</p></form>`}
 <p><a class="btn" href="#trends" data-a="trendfor" data-k="${esc(key)}">See ${esc(p.name)}'s trends</a></p>
 ${canEdit() ? `<details class="panel"><summary>Rename or merge</summary><form id="renf" data-k="${esc(key)}"><label class="f" for="rn">New name. Use another player's name to merge the two (for example "Dave" and "Dave S").</label><div class="search" style="margin:0"><input type="text" id="rn" list="rlist" value="${esc(p.name)}" autocomplete="off"><button class="btn dark">Save</button></div></form>${rosterList()}</details>` : ''}
-${Object.keys(byCourse).length ? `<h2>By course</h2><div class="scroll"><table class="grid"><thead><tr><th>Course</th><th>Rounds</th><th>Avg 18</th><th>Best</th><th>± par / 18</th></tr></thead><tbody>
+${Object.keys(byCourse).length ? `<h2>By course</h2><div class="scroll" tabindex="0" aria-label="Table, scrolls sideways"><table class="grid"><thead><tr><th>Course</th><th>Rounds</th><th>Avg 18</th><th>Best</th><th>± par / 18</th></tr></thead><tbody>
 ${Object.values(byCourse).map(c => `<tr><td><a href="#course-${encodeURIComponent(c.id)}">${esc(c.name)}</a></td><td>${c.n}</td><td>${c.s18.length ? f1(avg(c.s18)) : '–'}</td><td>${c.s18.length ? Math.min(...c.s18) : '–'}</td><td>${c.tp.length ? toPar(Math.round(avg(c.tp))) : '–'}</td></tr>`).join('')}</tbody></table></div>` : ''}
-${recs.length ? `<h2>Rounds</h2><div class="scroll"><table class="grid"><thead><tr><th>Date</th><th>Course</th><th>Score</th><th>Net</th><th>Diff.</th></tr></thead><tbody>
+${recs.length ? `<h2>Rounds</h2><div class="scroll" tabindex="0" aria-label="Table, scrolls sideways"><table class="grid"><thead><tr><th>Date</th><th>Course</th><th>Score</th><th>Net</th><th>Diff.</th></tr></thead><tbody>
 ${recs.map(x => `<tr class="go" data-a="past" data-id="${esc(x.r.id)}"><td>${esc(shortDate(x.date))}</td><td>${esc(x.course)}${x.n === 9 ? ' (9)' : ''}</td><td>${x.t.thru ? x.t.g : '–'}${x.full ? '' : '*'}</td><td>${x.hcp != null && x.t.thru ? x.t.net : '–'}</td><td>${x.diff != null ? `${x.diff.toFixed(1)}${used.has(x) ? ' <span class="used" title="Counts toward the index">●</span>' : ''}` : '–'}</td></tr>`).join('')}</tbody></table></div>
 <p class="mute small">● counts toward the handicap index. * unfinished round. Differentials use complete 18-hole rounds; rounds at courses without a rating and slope assume rating = par and slope 113.</p>` : ''}
 ${recs.length || !canEdit() ? '' : '<button class="btn danger" data-a="delplayer" data-k="' + esc(key) + '">Remove player</button>'}</div>`;
@@ -91,15 +91,15 @@ ${recs.length || !canEdit() ? '' : '<button class="btn danger" data-a="delplayer
 
 /* ---------- courses ---------- */
 function coursesView() {
-  const by = {};
+  const by = dict();
   S.rounds.forEach(r => { const c = by[r.courseId] = by[r.courseId] || { id: r.courseId, name: r.courseName, n: 0, last: r.date, best: null }; c.n++; if (r.date > c.last) c.last = r.date;
     r.players.forEach((p, pi) => { const t = totals(r, pi); if (r.holes.length === 18 && t.thru === 18 && (c.best == null || t.g < c.best.g)) c.best = { g: t.g, who: p.name }; }); });
   const cs = Object.values(by).sort((a, b) => b.last.localeCompare(a.last));
   app.innerHTML = `<div class="wrap">${tabs('courses')}<h1>Courses</h1>${cs.length ? `<ul class="list">${cs.map(c => `<li><a class="item" href="#course-${encodeURIComponent(c.id)}"><span class="grow"><b>${esc(c.name)}</b><span class="mute small">${c.n} round${c.n > 1 ? 's' : ''} · last ${esc(shortDate(c.last))}${c.best ? ` · best ${c.best.g} (${esc(c.best.who)})` : ''}</span></span><span aria-hidden="true">›</span></a></li>`).join('')}</ul>` : '<p class="panel">Courses you play show up here.</p>'}</div>`;
 }
 function courseView(id) {
-  const rs = S.rounds.filter(r => r.courseId === id); if (!rs.length) return go('courses');
-  const c = S.courses[id], name = rs[0].courseName, pl = {}, holes = {};
+  const rs = S.rounds.filter(r => r.courseId === id); if (!rs.length) return redirect('courses');
+  const c = S.courses[id], name = rs[0].courseName, pl = dict(), holes = dict();
   rs.forEach(r => r.players.forEach((p, pi) => {
     const k = pkey(p.name), t = totals(r, pi), o = pl[k] = pl[k] || { name: p.name, key: k, n: 0, s: [], net: [] };
     o.n++; if (r.holes.length === 18 && t.thru === 18) { o.s.push(t.g); if (hasNet(p)) o.net.push(hcpNet(r, pi, t)); }
@@ -110,9 +110,9 @@ function courseView(id) {
   const rt = c && c.rating ? Object.entries(c.rating).map(([t, v]) => `${esc(teeName(t))} ${v.cr} / ${v.slope}`).join(' · ') : '';
   app.innerHTML = `<div class="wrap">${tabs('courses')}<p class="mute small"><a href="#courses">All courses</a></p><h1>${esc(name)}</h1>
 <p class="mute">${rs.length} round${rs.length > 1 ? 's' : ''} played${rt ? ' · rating / slope: ' + rt : (canEdit() ? ' · no rating or slope entered yet (add them in Edit scorecard when you next play)' : ' · no rating or slope entered yet')}</p>
-<h2>Players here</h2><div class="scroll"><table class="grid"><thead><tr><th>Player</th><th>Rounds</th><th>Avg 18</th><th>Best</th><th>Avg net</th></tr></thead><tbody>
+<h2>Players here</h2><div class="scroll" tabindex="0" aria-label="Table, scrolls sideways"><table class="grid"><thead><tr><th>Player</th><th>Rounds</th><th>Avg 18</th><th>Best</th><th>Avg net</th></tr></thead><tbody>
 ${Object.values(pl).map(o => `<tr><td>${dot(o.key)}<a href="#player-${encodeURIComponent(o.key)}">${esc(o.name)}</a></td><td>${o.n}</td><td>${o.s.length ? f1(avg(o.s)) : '–'}</td><td>${o.s.length ? Math.min(...o.s) : '–'}</td><td>${o.net.length ? f1(avg(o.net)) : '–'}</td></tr>`).join('')}</tbody></table></div>
-<h2>Hole by hole</h2><p class="mute small">Average score by everyone who played it. Hardest holes flagged.</p><div class="scroll"><table class="grid"><thead><tr><th>Hole</th><th>Par</th><th>Average</th><th>± par</th><th>Birdie or better</th></tr></thead><tbody>
+<h2>Hole by hole</h2><p class="mute small">Average score by everyone who played it. Hardest holes flagged.</p><div class="scroll" tabindex="0" aria-label="Table, scrolls sideways"><table class="grid"><thead><tr><th>Hole</th><th>Par</th><th>Average</th><th>± par</th><th>Birdie or better</th></tr></thead><tbody>
 ${hl.map(h => `<tr class="${hard.has(h.n) ? 'hard' : ''}"><td>${h.n}${hard.has(h.n) ? ' <small>hardest</small>' : easy.has(h.n) ? ' <small class="mute">easiest</small>' : ''}</td><td>${h.par}</td><td>${f1(h.a)}</td><td>${h.d >= 0 ? '+' : '−'}${f1(Math.abs(h.d))}</td><td>${Math.round(h.b * 100)}%</td></tr>`).join('')}</tbody></table></div></div>`;
 }
 
@@ -144,8 +144,8 @@ function trendsView() {
 ${rounds.length >= 2 && shown.length ? `<div class="fig" id="tfig"><svg id="tsvg" role="img" aria-label="${esc(METRICS.find(m => m[0] === T.metric)[1])} over time"></svg><div class="tip" id="ttip" hidden></div></div>
 <p class="mute small">${LOWER_BETTER[T.metric] ? 'Lower is better.' : 'Higher is better.'} Each point is one round; tap or drag across the chart to read values. Trend compares each player's last 5 rounds with the 5 before.</p>`
     : `<p class="panel">${rounds.length < 2 ? 'Trends appear once there are at least two rounds with this measure.' : 'Pick at least one player.'}${/putts|fir|gir/.test(T.metric) ? ' Putts, fairways and greens need "Track stats" turned on at round setup.' : ''}${T.metric === 'net' ? ' Net needs a handicap entered for the round.' : ''}${T.metric === 'index' || T.metric === 'diff' ? ' Handicaps need complete 18-hole rounds.' : ''}</p>`}
-${shown.length ? `<h2>Summary</h2><div class="scroll"><table class="grid"><thead><tr><th>Player</th><th>Rounds</th><th>Average</th><th>Best</th><th>Latest</th><th>Trend</th></tr></thead><tbody>${stats}</tbody></table></div>` : ''}
-${rounds.length && shown.length ? `<details><summary>Show data table</summary><div class="scroll"><table class="grid"><thead><tr><th>Date</th><th>Course</th>${shown.map(s => `<th>${esc(s.name)}</th>`).join('')}</tr></thead><tbody>
+${shown.length ? `<h2>Summary</h2><div class="scroll" tabindex="0" aria-label="Table, scrolls sideways"><table class="grid"><thead><tr><th>Player</th><th>Rounds</th><th>Average</th><th>Best</th><th>Latest</th><th>Trend</th></tr></thead><tbody>${stats}</tbody></table></div>` : ''}
+${rounds.length && shown.length ? `<details><summary>Show data table</summary><div class="scroll" tabindex="0" aria-label="Table, scrolls sideways"><table class="grid"><thead><tr><th>Date</th><th>Course</th>${shown.map(s => `<th>${esc(s.name)}</th>`).join('')}</tr></thead><tbody>
 ${rounds.slice().reverse().map(r => `<tr><td>${esc(shortDate(r.date))}</td><td>${esc(r.courseName)}</td>${shown.map(s => `<td>${s.m.get(r.id) ?? ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>` : ''}</div>`;
   if (rounds.length >= 2 && shown.length) drawTrend(rounds, shown);
 }
@@ -200,14 +200,17 @@ async function renamePlayer(oldKey, name) {
   if (!nk || !old) return;
   if (nk === oldKey && name === old.name) return;
   const into = S.roster.find(p => p.key === nk && p !== old);
-  if (into && into.removed) Object.assign(into, { removed: false, name }); // an old, removed player of that name comes back
+  if (badId(nk)) return toast('Pick another name');
+  if (into && into.removed) Object.assign(into, { removed: false, name, into: undefined }); // an old, removed player of that name comes back
   else if (into && !await ask(`Merge ${old.name} into ${into.name}? All of ${old.name}'s rounds will count as ${into.name}'s.`, 'Merge')) return;
-  const now = Date.now();
-  S.rounds.forEach(r => { let hit = false; r.players.forEach(p => { if (pkey(p.name) === oldKey) { p.name = into ? into.name : name; hit = true; } }); if (hit) { r.updated = now; if (!S.outbox.includes(r.id)) S.outbox.push(r.id); } });
+  // pick up other phones' latest copies first, so re-saving these rounds doesn't undo someone's edits
+  if (S.sync.url && S.sync.admin) { toast('Syncing first…'); await syncNow(true); }
+  S.rounds.forEach(r => { let hit = false; r.players.forEach(p => { if (pkey(p.name) === oldKey) { p.name = into ? into.name : name; hit = true; } }); if (hit) { stamp(r); if (!S.outbox.includes(r.id)) S.outbox.push(r.id); } });
   if (S.round) S.round.players.forEach(p => { if (pkey(p.name) === oldKey) p.name = into ? into.name : name; });
-  if (into) { if (!into.official && old.official) into.official = old.official; into.updated = now; Object.assign(old, { removed: true, updated: now }); }
-  else if (nk === oldKey) Object.assign(old, { name, updated: now });
-  else { Object.assign(old, { removed: true, updated: now }); S.roster.push({ key: nk, name, official: old.official || '', updated: now }); }
+  // the old name points at the new one, so a round still carrying it (from a phone that hasn't synced) follows
+  if (into) { if (!into.official && old.official) into.official = old.official; stamp(into); Object.assign(old, { removed: true, into: into.key }); stamp(old); }
+  else if (nk === oldKey) { old.name = name; stamp(old); }
+  else { Object.assign(old, { removed: true, into: nk }); stamp(old); S.roster.push({ key: nk, name, official: old.official || '', updated: Date.now() }); }
   S.players.forEach(p => { if (pkey(p.name) === oldKey) p.name = into ? into.name : name; });
   save('rounds', 'roster', 'outbox', 'round', 'players'); syncNow(true);
   toast(into ? 'Players merged' : 'Player renamed'); go('player-' + encodeURIComponent(into ? into.key : nk));
@@ -216,7 +219,7 @@ const statViews = { history: roundsView, players: playersView, player: playerVie
 const statActs = {
   thide: b => { const k = b.dataset.k; if (T.hide.has(k)) T.hide.delete(k); else T.hide.add(k); trendsView(); },
   trendfor: b => { T.hide = new Set(S.roster.map(p => p.key).filter(k => k !== b.dataset.k)); go('trends'); },
-  async delplayer(b) { if (!canEdit()) return toast(VIEW_ONLY); if (!await ask('Remove this player from the list?', 'Remove')) return; const p = S.roster.find(x => x.key === b.dataset.k); Object.assign(p, { removed: true, updated: Date.now() }); save('roster'); syncNow(true); go('players'); },
+  async delplayer(b) { if (!canEdit()) return toast(VIEW_ONLY); if (!await ask('Remove this player from the list?', 'Remove')) return; const p = S.roster.find(x => x.key === b.dataset.k); p.removed = true; stamp(p); save('roster'); syncNow(true); go('players'); },
 };
 document.addEventListener('change', e => {
   const t = e.target; if (!t.dataset || !t.dataset.t) return;
@@ -229,7 +232,8 @@ document.addEventListener('submit', e => {
   if (e.target.id === 'renf') { e.preventDefault(); renamePlayer(e.target.dataset.k, document.getElementById('rn').value); }
   if (e.target.id === 'offf') {
     e.preventDefault(); const p = S.roster.find(x => x.key === e.target.dataset.k), v = document.getElementById('offi').value.trim();
-    if (v && !(parseFloat(v) >= -10 && parseFloat(v) <= 54)) return toast('Enter an index between −10 and 54');
-    p.official = v ? String(parseFloat(v)) : ''; p.updated = Date.now(); save('roster'); toast(v ? 'Official index saved' : 'Using the calculated index'); syncNow(true); playerView(p.key);
+    const x = numIn(v); // "+2.1" is a plus index, saved as −2.1
+    if (v && !(x >= -10 && x <= 54)) return toast('Enter an index between −10 and 54 (a plus index like +2.1 is fine)');
+    p.official = v ? String(x) : ''; stamp(p); save('roster'); toast(v ? 'Official index saved' : 'Using the calculated index'); syncNow(true); playerView(p.key);
   }
 });

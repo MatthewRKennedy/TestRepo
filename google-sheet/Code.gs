@@ -22,6 +22,7 @@
  * Tabs it keeps:
  *   Scores  – one readable row per player per round (sort or filter it however you like)
  *   Data, Courses, Players – what the app reads back (hidden; leave them as they are)
+ *   Deleted – ids of deleted rounds, so a phone that was offline can't bring one back (hidden)
  */
 const GROUP_KEY = 'change-this-passphrase';          // everyone: view history (goes in the invite link)
 const ADMIN_PASSWORD = 'change-this-admin-password';  // admin: keep score and make changes
@@ -49,23 +50,29 @@ function handle_(req) {
   const adminHash = props.getProperty('adminHash') || (ADMIN_PASSWORD === 'change-this-admin-password' ? '' : hash_(ADMIN_PASSWORD));
   if (viewKey === 'change-this-passphrase') return { ok: false, error: 'set GROUP_KEY in the script, then deploy again' };
   if (req.badJson) return { ok: false, error: 'bad request' };
+  ['rounds', 'courses', 'players', 'deletes'].forEach(function (k) { if (req[k] !== undefined && !Array.isArray(req[k])) req[k] = []; }); // lists or nothing
   // admin: everything. scorer (optional second password): keeps score and edits rounds, but can't change passwords or keys.
   let admin = false, role = 'viewer';
   if (req.admin) {
-    // guesses from someone who knows the group passphrase count separately from strangers',
-    // so a stranger hammering the URL can't lock the group's own admin out
-    const bucket = String(req.key) === viewKey ? 'adminFailsGroup' : 'adminFailsOther';
-    const cache = CacheService.getScriptCache(), fails = Number(cache.get(bucket)) || 0;
-    if (fails >= 10) return { ok: false, code: 'locked', error: 'too many wrong admin passwords; try again in 15 minutes' };
     if (!adminHash) return { ok: false, code: 'badadmin', error: 'set ADMIN_PASSWORD in the script, then deploy again' };
-    const h = hash_(String(req.admin)), scorerHash = props.getProperty('scorerHash') || '';
-    if (h === adminHash) role = 'admin';
-    else if (scorerHash && h === scorerHash) role = 'scorer';
-    else { cache.put(bucket, String(fails + 1), 900); return { ok: false, code: 'badadmin', error: 'wrong admin password' }; }
+    // After 10 wrong passwords in 15 minutes, only one password is checked every 30 seconds. Guessing stays
+    // hopelessly slow, but nobody can lock the real admin out for good just by typing wrong ones.
+    const lk = LockService.getScriptLock(); lk.waitLock(20000);
+    try {
+      const cache = CacheService.getScriptCache(), fails = Number(cache.get('adminFails')) || 0;
+      if (fails >= 10) {
+        if (cache.get('adminSlot')) return { ok: false, code: 'locked', error: 'too many wrong admin passwords; try again in a minute' };
+        cache.put('adminSlot', '1', 30);
+      }
+      const h = hash_(String(req.admin)), scorerHash = props.getProperty('scorerHash') || '';
+      if (h === adminHash) role = 'admin';
+      else if (scorerHash && h === scorerHash) role = 'scorer';
+      else { cache.put('adminFails', String(fails + 1), 900); return { ok: false, code: 'badadmin', error: 'wrong admin password' }; }
+    } finally { lk.releaseLock(); }
     admin = true;
   } else if (String(req.key) !== viewKey) return { ok: false, code: 'badkey', error: 'wrong group passphrase' };
   // the roast: listening is for everyone, making one or saving keys is admin-only
-  if (req.action === 'recapaudio') return recapAudio_(req.id);
+  if (req.action === 'recapaudio') return recapAudio_(String(req.id || ''));
   const ownerOnly = req.action === 'setkeys' || req.newAdmin !== undefined || req.newKey !== undefined || req.newScorer !== undefined;
   if (ownerOnly && role === 'scorer') return { ok: false, code: 'notadmin', error: 'only the admin can change passwords, the passphrase or the roast keys' };
   if (req.action === 'recap' || req.action === 'setkeys') {
@@ -78,8 +85,8 @@ function handle_(req) {
   if (ownerOnly && req.action !== 'setkeys') {
     const has = function (k) { return req[k] !== undefined; };
     const nextAdmin = has('newAdmin') ? req.newAdmin : null, nextScorer = has('newScorer') ? req.newScorer : null, nextKey = has('newKey') ? req.newKey : null;
-    if (has('newAdmin') && (typeof nextAdmin !== 'string' || nextAdmin.length < 4)) return { ok: false, error: 'the admin password needs at least 4 characters' };
-    if (has('newScorer') && (typeof nextScorer !== 'string' || (nextScorer !== '' && nextScorer.length < 4))) return { ok: false, error: 'the scorer password needs at least 4 characters' };
+    if (has('newAdmin') && (typeof nextAdmin !== 'string' || nextAdmin.length < 6)) return { ok: false, error: 'the admin password needs at least 6 characters' };
+    if (has('newScorer') && (typeof nextScorer !== 'string' || (nextScorer !== '' && nextScorer.length < 6))) return { ok: false, error: 'the scorer password needs at least 6 characters' };
     if (has('newKey') && (typeof nextKey !== 'string' || nextKey.trim().length < 4)) return { ok: false, error: 'the group passphrase needs at least 4 characters' };
     const aHash = has('newAdmin') ? hash_(nextAdmin) : adminHash;
     const sHash = has('newScorer') ? (nextScorer ? hash_(nextScorer) : '') : (props.getProperty('scorerHash') || '');
@@ -89,6 +96,8 @@ function handle_(req) {
     if (has('newAdmin')) props.setProperty('adminHash', aHash);
     if (has('newScorer')) { if (sHash) props.setProperty('scorerHash', sHash); else props.deleteProperty('scorerHash'); }
     if (has('newKey')) props.setProperty('viewKey', key);
+    // done: a password change touches no tabs, so a busy sheet can't make it look failed after it was saved
+    return { ok: true, role: role, viewKey: props.getProperty('viewKey') || GROUP_KEY, recapKeys: keyStatus_(props), scorerSet: !!props.getProperty('scorerHash') };
   }
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -98,25 +107,41 @@ function handle_(req) {
     const data = tab_(ss, 'Data', ['Round ID', 'Updated', 'JSON'], true);
     const courses = tab_(ss, 'Courses', ['Course ID', 'Updated', 'JSON'], true);
     const players = tab_(ss, 'Players', ['Player', 'Updated', 'JSON'], true);
-    const idCol = SCORE_HEADERS.length - 1;
+    const deleted = tab_(ss, 'Deleted', ['Round ID', 'Deleted'], true);
+    const idCol = SCORE_HEADERS.length - 1, rejected = [];
 
     const recaps = ss.getSheetByName('Recaps');
-    (req.deletes || []).forEach(function (id) { removeRows_(data, 0, id); removeRows_(scores, idCol, id); if (recaps) removeRows_(recaps, 0, id); });
-    (req.rounds || []).forEach(function (r) {
-      if (!r || !r.id || typeof r.json !== 'string' || r.json.length > 49000 || !roundOk_(r.json, r.id)) return;
-      if (!upsert_(data, r.id, [String(r.id), Number(r.updated) || 0, r.json], true)) return;
-      removeRows_(scores, idCol, r.id);
-      (r.rows || []).forEach(function (row) {
-        const out = SCORE_HEADERS.map(function (_, i) { const v = row[i]; return v === null || v === undefined ? '' : v; });
-        out[idCol] = String(r.id);
-        scores.appendRow(out);
-      });
+    (req.deletes || []).forEach(function (id) {
+      if (!idOk_(id)) return;
+      removeRows_(data, 0, id); removeRows_(scores, idCol, id); if (recaps) removeRows_(recaps, 0, id);
+      if (!findRow_(deleted, 0, id)) deleted.appendRow([id, Date.now()]);
     });
-    (req.courses || []).forEach(function (c) { if (c && c.id && typeof c.json === 'string' && c.json.length < 49000) upsert_(courses, c.id, [String(c.id), Number(c.updated) || 0, c.json], true); });
-    (req.players || []).forEach(function (p) { if (p && p.key && typeof p.json === 'string') upsert_(players, p.key, [String(p.key), Number(p.updated) || 0, p.json], true); });
+    const gone = ids_(deleted, 0), newRows = [];
+    (req.rounds || []).forEach(function (r) {
+      if (!r || !idOk_(r.id)) return;
+      if (gone.indexOf(String(r.id)) >= 0) return rejected.push({ id: String(r.id), why: 'deleted' });
+      if (typeof r.json !== 'string' || r.json.length > 49000 || !roundOk_(r.json, r.id)) return rejected.push({ id: String(r.id), why: 'invalid' });
+      const at = findRow_(data, 0, r.id);
+      if (at && Number(data.getRange(at, 2, 1, 1).getValues()[0][0]) >= (Number(r.updated) || 0)) return; // the sheet already has this or a newer copy
+      // readable rows first, then the round: if the script stops in between, the retry writes both again
+      removeRows_(scores, idCol, r.id);
+      (Array.isArray(r.rows) ? r.rows.slice(0, 8) : []).forEach(function (row) {
+        const out = SCORE_HEADERS.map(function (_, i) { const v = Array.isArray(row) ? row[i] : ''; return v === null || v === undefined || typeof v === 'object' ? '' : txt_(v); });
+        out[idCol] = String(r.id);
+        newRows.push(out);
+      });
+      upsert_(data, r.id, [String(r.id), Number(r.updated) || 0, r.json], false);
+    });
+    if (newRows.length) scores.getRange(scores.getLastRow() + 1, 1, newRows.length, SCORE_HEADERS.length).setValues(newRows);
+    (req.courses || []).forEach(function (c) { if (c && idOk_(c.id) && jsonOk_(c.json, 'id', c.id, 49000)) upsert_(courses, c.id, [String(c.id), Number(c.updated) || 0, c.json], true); });
+    (req.players || []).forEach(function (p) { if (p && keyOk_(p.key) && jsonOk_(p.json, 'key', p.key, 2000)) upsert_(players, p.key, [String(p.key), Number(p.updated) || 0, p.json], true); });
 
-    const read = function (sh) { return body_(sh).map(function (v) { return { id: String(v[0]), updated: Number(v[1]) || 0, json: String(v[2]) }; }); };
-    const out = { ok: true, role: role, sheet: ss.getUrl(), rounds: read(data), courses: read(courses), players: read(players) };
+    const out = { ok: true, role: role, sheet: ss.getUrl(), rejected: rejected };
+    // more uploads are on their way from this phone: the history goes back with the last of them
+    if (!req.upOnly) {
+      const read = function (sh) { return body_(sh).map(function (v) { return { id: String(v[0]), updated: Number(v[1]) || 0, json: String(v[2]) }; }); };
+      out.rounds = read(data); out.courses = read(courses); out.players = read(players); out.deleted = ids_(deleted, 0);
+    }
     if (admin) out.viewKey = props.getProperty('viewKey') || GROUP_KEY;
     if (role === 'admin') { out.recapKeys = keyStatus_(props); out.scorerSet = !!props.getProperty('scorerHash'); }
     return out;
@@ -124,6 +149,17 @@ function handle_(req) {
     lock.releaseLock();
   }
 }
+
+// Ids are short and plain (round ids, "way/123" course ids); player keys are lower-case names.
+function idOk_(id) { return typeof id === 'string' && /^[A-Za-z0-9][\w\/~.:-]{0,59}$/.test(id) && ['constructor', 'prototype'].indexOf(id) < 0; }
+function keyOk_(k) { return typeof k === 'string' && k.length > 0 && k.length <= 40 && !/[\u0000-\u001f]/.test(k) && ['__proto__', 'constructor', 'prototype'].indexOf(k) < 0; }
+function jsonOk_(json, field, id, max) {
+  if (typeof json !== 'string' || json.length > max) return false;
+  let o; try { o = JSON.parse(json); } catch (e) { return false; }
+  return !!o && typeof o === 'object' && !Array.isArray(o) && String(o[field]) === String(id);
+}
+// Text a phone sent that Sheets would read as a formula (=, +, -, @) is stored as plain text instead.
+function txt_(v) { return typeof v === 'string' && /^[=+\-@\t\r\n']/.test(v) ? "'" + v : v; }
 
 // A round from a phone must look like a round: numbers where the app expects numbers, so nothing
 // a phone uploads can be drawn as anything but data on another phone.
@@ -159,6 +195,8 @@ function tab_(ss, name, headers, hide) {
     sh.getRange(1, 1, 1, headers.length).setFontWeight('bold');
     if (hide) sh.hideSheet();
   }
+  // the app's own tabs hold ids and JSON: keep them as plain text, so a player called "007" stays "007"
+  if (hide) { const p = PropertiesService.getScriptProperties(), k = 'fmt:' + name; if (!p.getProperty(k)) { sh.getRange('A:C').setNumberFormat('@'); p.setProperty(k, '1'); } }
   return sh;
 }
 function body_(sh) { return sh.getLastRow() < 2 ? [] : sh.getDataRange().getValues().slice(1); }
@@ -238,8 +276,12 @@ function makeRecap_(req) {
   const claudeKey = props.getProperty('ANTHROPIC_API_KEY');
   if (!claudeKey) return { ok: false, code: 'nokey', error: 'no Anthropic API key saved yet' };
   const facts = JSON.stringify(req.facts || {});
-  if (facts.length > 30000 || !req.id) return { ok: false, error: 'bad round' };
-  const narrId = NARRATORS[req.narrator] ? req.narrator : 'commentator', narr = NARRATORS[narrId];
+  if (facts.length > 30000 || !req.id || typeof req.id !== 'string' || req.id.length > 80) return { ok: false, error: 'bad round' };
+  // a stolen password shouldn't be able to run up the Anthropic and ElevenLabs bills
+  const cache = CacheService.getScriptCache(), used = Number(cache.get('recaps')) || 0;
+  if (used >= 80) return { ok: false, code: 'busy', error: 'lots of roasts this hour already; try again later' };
+  cache.put('recaps', String(used + 1), 3600);
+  const narrId = Object.prototype.hasOwnProperty.call(NARRATORS, req.narrator) ? req.narrator : 'commentator', narr = NARRATORS[narrId];
   const kind = ['hole', 'pre', 'season'].indexOf(req.kind) >= 0 ? req.kind : 'round';
   const hole = kind !== 'round'; // hole and pre-round roasts are short, not stored, voiced only if asked
   const voiceKey = req.voice === false ? '' : props.getProperty('ELEVENLABS_API_KEY'), model = props.getProperty('ELEVENLABS_MODEL') || 'eleven_v3';
@@ -253,16 +295,22 @@ function makeRecap_(req) {
   if (text.error) return { ok: false, code: text.code || 'claude', error: text.error };
   const out = { ok: true, kind: kind, narrator: narrId, text: text.text, audio: '', mime: '' };
   if (voiceKey) {
-    const a = speak_(voiceKey, props, narrId, text.text, model);
-    if (a.b64) { out.audio = a.b64; out.mime = 'audio/mpeg'; if (!hole) storeAudio_(String(req.id), narrId, text.text, a.b64); }
-    else out.voiceError = a.error;
+    // the words are already paid for: a voice problem only costs the voice, never the roast
+    let a; try { a = speak_(voiceKey, props, narrId, text.text, model); } catch (e) { a = { error: 'could not reach ElevenLabs' }; }
+    if (a.b64) {
+      out.audio = a.b64; out.mime = 'audio/mpeg';
+      // only for a round the sheet still has (it may have been deleted while this was being written)
+      const data = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Data');
+      if (!hole && data && findRow_(data, 0, req.id)) try { storeAudio_(req.id, narrId, text.text, a.b64); } catch (e) { out.voiceError = 'the audio could not be saved to the sheet'; }
+    } else out.voiceError = a.error;
   }
   return out;
 }
 
 // Claude writes the script. Raw HTTP: Apps Script has no Anthropic SDK.
 function writeRoast_(key, system, user) {
-  const res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+  let res;
+  try { res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true,
     headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'server-side-fallback-2026-07-01' },
     payload: JSON.stringify({
@@ -272,11 +320,13 @@ function writeRoast_(key, system, user) {
       system: system,
       messages: [{ role: 'user', content: user }]
     })
-  });
+  }); } catch (e) { return { error: 'could not reach Claude' }; }
   const code = res.getResponseCode();
   let j = null; try { j = JSON.parse(res.getContentText()); } catch (e) { }
   if (code === 401) return { code: 'badkey', error: 'Anthropic rejected the API key' };
-  if (code !== 200 || !j) return { error: 'Claude error ' + code + ((j && j.error && j.error.message) ? ': ' + j.error.message : '') };
+  if (code === 429 || code === 529) return { error: 'Claude is busy right now' };
+  if (code === 400 && j && j.error && /credit/i.test(String(j.error.message))) return { error: 'the Anthropic account is out of credit' };
+  if (code !== 200 || !j) return { error: 'Claude error ' + code };
   if (j.stop_reason === 'refusal') return { code: 'refusal', error: 'Claude declined to write this one' };
   const text = (j.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('').trim();
   return text ? { text: text } : { error: 'Claude sent back no text' };
@@ -298,8 +348,10 @@ function speak_(key, props, narrId, text, model) {
       const code = res.getResponseCode();
       if (code === 200) { if (voice !== narr.voice) { saved[narrId] = voice; props.setProperty('voiceIds', JSON.stringify(saved)); } return { b64: Utilities.base64Encode(res.getContent()) }; }
       const body = res.getContentText().slice(0, 300);
-      if (code === 401) return { error: 'ElevenLabs rejected the API key' };
-      last = 'ElevenLabs error ' + code + ': ' + body;
+      // a 401 is also how ElevenLabs says the credits ran out
+      let st = ''; try { st = String((JSON.parse(res.getContentText()).detail || {}).status || ''); } catch (e) { }
+      if (code === 401) return { error: /quota|credit/i.test(st + body) ? 'ElevenLabs is out of credits this month' : 'ElevenLabs rejected the API key' };
+      last = 'ElevenLabs error ' + code + (/^[\w-]{1,40}$/.test(st) ? ' (' + st + ')' : '');
       if (!looked && /voice/i.test(body) && (code === 404 || code === 400 || code === 422)) {
         looked = true; const v = findVoice_(key, narr.names); if (v && v !== voice) { voice = v; continue; }
       }
@@ -311,7 +363,8 @@ function speak_(key, props, narrId, text, model) {
 function findVoice_(key, names) {
   const res = UrlFetchApp.fetch('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': key }, muteHttpExceptions: true });
   if (res.getResponseCode() !== 200) return '';
-  const vs = (JSON.parse(res.getContentText()).voices || []);
+  let vs = []; try { vs = JSON.parse(res.getContentText()).voices || []; } catch (e) { return ''; }
+  vs = vs.filter(function (x) { return !x.category || x.category === 'premade'; }); // never someone's own cloned voice
   for (let i = 0; i < names.length; i++) { const v = vs.filter(function (x) { return String(x.name).indexOf(names[i]) === 0; })[0]; if (v) return v.voice_id; }
   return vs.length ? vs[0].voice_id : '';
 }
@@ -322,8 +375,9 @@ function storeAudio_(id, narrId, text, b64) {
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
     const sh = tab_(SpreadsheetApp.getActiveSpreadsheet(), 'Recaps', ['Round ID', 'Updated', 'Narrator', 'Text', 'Audio…'], true);
-    const row = [id, Date.now(), narrId, text];
-    for (let i = 0; i < b64.length; i += CHUNK) row.push(b64.slice(i, i + CHUNK));
+    const row = [id, Date.now(), narrId, txt_(text)];
+    // each piece starts with "~": base64 can start with "+", which Sheets would take for a formula
+    for (let i = 0; i < b64.length; i += CHUNK) row.push('~' + b64.slice(i, i + CHUNK));
     removeRows_(sh, 0, id);
     sh.appendRow(row);
   } finally { lock.releaseLock(); }
@@ -334,5 +388,5 @@ function recapAudio_(id) {
   const row = findRow_(sh, 0, id);
   if (!row) return { ok: false, code: 'noaudio', error: 'no audio for this round' };
   const v = sh.getRange(row, 1, 1, sh.getLastColumn()).getValues()[0].map(function (c) { return c === null ? '' : c; });
-  return { ok: true, narrator: v[2], text: v[3], audio: v.slice(4).join(''), mime: 'audio/mpeg' };
+  return { ok: true, narrator: v[2], text: v[3], audio: v.slice(4).map(function (c) { return String(c).replace(/^~/, ''); }).join(''), mime: 'audio/mpeg' };
 }

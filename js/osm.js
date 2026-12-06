@@ -5,20 +5,23 @@ async function getJSON(url, opts = {}, ms = 35000) {
   if (navigator.onLine === false) throw new Error("You're offline. Courses you've played before still work.");
   const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms);
   try {
-    const r = await fetch(url, Object.assign({}, opts, { signal: ac.signal }));
+    let r;
+    try { r = await fetch(url, Object.assign({}, opts, { signal: ac.signal })); }
+    catch (e) { throw new Error(e.name === 'AbortError' ? 'The map server took too long. Try again.' : 'Could not reach the map server. Check your signal and try again.'); }
     if (!r.ok) throw new Error('The map server is busy (' + r.status + '). Try again in a moment.');
-    return await r.json();
-  } catch (e) {
-    if (e.name === 'AbortError') throw new Error('The map server took too long. Try again.');
-    throw e;
+    try { return await r.json(); } catch (e) { throw new Error('The map server sent back something unexpected. Try again in a moment.'); }
   } finally { clearTimeout(t); }
 }
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 async function overpass(q) {
   let last;
   for (const u of OVERPASS) {
-    try { return await getJSON(u, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q) }); }
-    catch (e) { last = e; }
+    try {
+      const j = await getJSON(u, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q) });
+      // a timed-out or overloaded query still answers 200, with a remark and no data: that's not "nothing here"
+      if (j && j.remark && /error|timed out|runtime|out of memory/i.test(j.remark)) throw new Error('The map server is busy. Try again in a moment.');
+      return j;
+    } catch (e) { last = e; }
   }
   throw last;
 }
@@ -64,18 +67,21 @@ async function searchCourses(q) {
   });
 }
 async function fetchCourse(stub) {
-  const [type, id] = stub.id.split('/');
+  const m = String(stub.id).match(/^(way|relation)\/(\d+)$/), lat = Number(stub.lat), lon = Number(stub.lon);
   const sel = '(way["golf"="hole"](area.a);way["golf"="green"](area.a););out tags geom;';
-  let els = [];
-  if (type === 'way' || type === 'relation') {
-    const j = await overpass(`[out:json][timeout:40];${type}(${id})->.c;.c out tags center;.c map_to_area->.a;${sel}`);
+  let els = [], near = false;
+  if (m) {
+    const j = await overpass(`[out:json][timeout:25];${m[1]}(${m[2]})->.c;.c out tags center;.c map_to_area->.a;${sel}`);
     els = j.elements || [];
   }
-  if (!els.some(e => e.tags && e.tags.golf === 'hole') && stub.lat != null) {
-    const j = await overpass(`[out:json][timeout:40];(way["golf"="hole"](around:1500,${stub.lat},${stub.lon});way["golf"="green"](around:1700,${stub.lat},${stub.lon}););out tags geom;`);
-    els = els.concat(j.elements || []);
+  // no holes inside the course outline (or it's only a point on the map): look around it instead
+  if (!els.some(e => e.tags && e.tags.golf === 'hole') && stub.lat != null && isFinite(lat) && isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+    const j = await overpass(`[out:json][timeout:25];(way["golf"="hole"](around:1500,${lat},${lon});way["golf"="green"](around:1700,${lat},${lon}););out tags geom;`);
+    els = els.concat(j.elements || []); near = true;
   }
-  return buildCourse(stub, els);
+  const c = buildCourse(stub, els);
+  if (near && c.mapped) c.near = true; // holes found near the course, not inside its outline: could be a neighbour's
+  return c;
 }
 function buildCourse(stub, els) {
   const ce = els.find(e => e.tags && e.tags.leisure === 'golf_course');
@@ -84,6 +90,9 @@ function buildCourse(stub, els) {
   const raw = els.filter(e => e.tags && e.tags.golf === 'hole' && e.geometry).map(e => {
     const t = e.tags, geom = geomOf(e);
     if (geom.length < 2) return null;
+    // a hole is drawn tee → green; one drawn the other way round is turned so the green is at the end
+    const nearG = p => greens.reduce((b, g) => Math.min(b, dist(centroid(g), p)), 1e9);
+    if (greens.length && nearG(geom[0]) < 70 && nearG(geom[0]) < nearG(geom[geom.length - 1])) geom.reverse();
     const lenM = pathLen(geom), end = geom[geom.length - 1];
     let green = null, best = 70;
     for (const g of greens) { const d = dist(centroid(g), end); if (d < best) { best = d; green = g; } }
@@ -92,14 +101,19 @@ function buildCourse(stub, els) {
       const mm = k.match(/^dist(?::(.+))?$/); if (!mm) continue;
       const v = parseFloat(t[k]); if (!(v > 0)) continue;
       // OSM says metres, but many courses are mapped in yards: trust whichever is closer to the drawn hole
-      const isYd = /y/i.test(t[k]) || (lenM > 0 && Math.abs(v - lenM * YD) < Math.abs(v - lenM));
+      const isYd = /y/i.test(t[k]) || (!/\dm|\sm\b|metre|meter/i.test(t[k]) && lenM > 0 && Math.abs(v - lenM * YD) < Math.abs(v - lenM));
       m[(mm[1] || 'default').toLowerCase()] = Math.round(isYd ? v / YD : v);
     }
-    return { n: parseInt(t.ref, 10) || 0, par: parseInt(t.par, 10) || null, hcp: parseInt(t.handicap, 10) || null, m, lenM: Math.round(lenM), geom, green };
+    const par = parseInt(t.par || t['golf:par'], 10), hcp = parseInt(t.handicap || t.hcp, 10);
+    return { n: /^\d+$/.test(String(t.ref || '').trim()) ? parseInt(t.ref, 10) : 0, par: par >= 3 && par <= 6 ? par : null, hcp: hcp >= 1 && hcp <= 36 ? hcp : null, m, lenM: Math.round(lenM), geom, green };
   }).filter(Boolean).sort((a, b) => a.n - b.n);
+  // two holes with the same number (a neighbouring course in the search area): keep the one nearer this course
+  const here = stub.lat != null && isFinite(stub.lat) ? [+stub.lat, +stub.lon] : null, away = h => here ? dist(here, centroid(h.geom)) : 0;
   const byN = new Map(), loose = [];
-  for (const h of raw) { if (h.n >= 1 && h.n <= 36) { if (!byN.has(h.n)) byN.set(h.n, h); } else loose.push(h); }
+  for (const h of raw) { if (h.n >= 1 && h.n <= 36) { const o = byN.get(h.n); if (!o || away(h) < away(o)) byN.set(h.n, h); } else loose.push(h); }
   if (!byN.size) loose.forEach((h, i) => { if (i < 18) byN.set(i + 1, h); });
+  // a stray hole numbered past 18 doesn't make a 19-hole course
+  if ([...byN.keys()].filter(n => n > 18).length < 5) [...byN.keys()].forEach(n => { if (n > 18) byN.delete(n); });
   const maxN = byN.size ? Math.max(...byN.keys()) : 0;
   const count = maxN > 18 ? maxN : maxN > 9 || !maxN ? 18 : 9;
   const holes = []; let missing = 0;

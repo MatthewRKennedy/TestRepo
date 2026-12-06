@@ -6,9 +6,10 @@ S.sidePrefs = Object.assign({ nassau: '', ctp: '' }, store.get('sidePrefs', {}))
 S.seasonRoasts = store.get('seasonRoasts', {});
 
 /* ---------- side bets ---------- */
-const amt = v => { const x = parseFloat(String(v ?? '').replace(/[^0-9.]/g, '')); return x > 0 ? x : 0; };
+// Dollar amounts as typed: "$2.50", "2,50" (comma as the decimal point) or "2". Anything else is 0.
+const amt = v => { let t = String(v ?? '').replace(/[^0-9.,]/g, ''); if (/,\d{1,2}$/.test(t) && !t.includes('.')) t = t.replace(',', '.'); const x = parseFloat(t.replace(/,/g, '')); return x > 0 && x < 1e6 ? x : 0; };
 const sideOn = r => !!(r && r.side && r.players.length > 1 && (amt(r.side.nassau) || amt(r.side.ctp)));
-const dollars = n => '$' + (Math.abs(n) % 1 ? Math.abs(n).toFixed(2) : Math.abs(n));
+const dollars = n => usd(n);
 const cents = n => Math.round(n * 100) / 100;
 // Nassau: front 9, back 9 and overall. A 9-hole round is a single match.
 function nassauSegs(r) {
@@ -46,11 +47,27 @@ function roundMoney(r) {
   if (!sm && !sd) return null;
   return r.players.map((_, pi) => cents((sm ? sm[pi] : 0) + (sd ? sd[pi] : 0)));
 }
-// Who pays whom: the biggest loser pays the biggest winner until everyone is square (at most one payment fewer than players).
+// Who pays whom, in the fewest payments: split everyone into the most groups that square up among themselves
+// (each group of k people needs k − 1 payments), then within a group the biggest loser pays the biggest winner.
 function settleUp(m) {
   if (!m) return [];
-  const c = m.map((v, pi) => ({ pi, v: Math.round(v * 100) })), out = [];
-  for (let k = 0; k < 12; k++) {
+  const c = m.map((v, pi) => ({ pi, v: Math.round(v * 100) })).filter(x => x.v), n = c.length, out = [];
+  if (!n || n > 12) return n ? greedyPay(c) : [];
+  const sum = mask => c.reduce((t, x, i) => mask >> i & 1 ? t + x.v : t, 0), memo = new Map();
+  const best = mask => { // [groups, first group] for these people, who square up in total
+    if (!mask) return [0, 0];
+    if (memo.has(mask)) return memo.get(mask);
+    const low = mask & -mask, rest = mask ^ low; let b = [1, mask];
+    for (let sub = rest; sub; sub = (sub - 1) & rest) { const g = sub | low; if (g !== mask && !sum(g)) { const r = best(mask ^ g); if (r[0] + 1 > b[0]) b = [r[0] + 1, g]; } }
+    memo.set(mask, b); return b;
+  };
+  let mask = (1 << n) - 1;
+  while (mask) { const g = best(mask)[1]; out.push(...greedyPay(c.filter((_, i) => g >> i & 1).map(x => Object.assign({}, x)))); mask ^= g; }
+  return out;
+}
+function greedyPay(c) {
+  const out = [];
+  for (let k = 0; k < 24; k++) {
     const cr = c.filter(x => x.v > 0).sort((a, b) => b.v - a.v)[0], db = c.filter(x => x.v < 0).sort((a, b) => a.v - b.v)[0];
     if (!cr || !db) break;
     const x = Math.min(cr.v, -db.v); out.push({ from: db.pi, to: cr.pi, amt: x / 100 }); cr.v -= x; db.v += x;
@@ -125,7 +142,7 @@ const seasonLabel = () => SEA.year === 'all' ? 'All time' : SEA.month ? new Date
 const roastTitle = () => SEA.year === 'all' ? 'All-time roast' : SEA.month ? 'Roast of the month' : 'Roast of the year';
 const seasonRounds = () => S.rounds.filter(r => (SEA.year === 'all' || r.date.startsWith(SEA.year)) && (!SEA.month || r.date.slice(5, 7) === SEA.month));
 function seasonTable(rs) {
-  const o = {}, nameOf = (k, n) => ((S.roster.find(p => p.key === k && !p.removed) || {}).name) || n;
+  const o = dict(), nameOf = (k, n) => ((S.roster.find(p => p.key === k && !p.removed) || {}).name) || n;
   rs.forEach(r => {
     const m = roundMoney(r), SK = skinsOn(r) ? skinsCalc(r) : null;
     const full = r.players.map((_, pi) => ({ pi, t: totals(r, pi) })).filter(x => x.t.thru === r.holes.length && x.t.thru);
@@ -144,30 +161,30 @@ function seasonTable(rs) {
     .sort((a, b) => (b.money - a.money) || (b.skins - a.skins) || ((a.avg ?? 999) - (b.avg ?? 999)));
 }
 function seasonFacts(rs, tb) {
-  const courses = {}; rs.forEach(r => { courses[r.courseName] = (courses[r.courseName] || 0) + 1; });
+  const courses = dict(); rs.forEach(r => { courses[r.courseName] = (courses[r.courseName] || 0) + 1; });
   return { period: seasonLabel(), rounds: rs.length, most_played_course: Object.entries(courses).sort((a, b) => b[1] - a[1])[0]?.[0],
-    players: tb.map(x => ({ name: x.name, rounds: x.n, average_18: x.avg != null ? Math.round(x.avg * 10) / 10 : undefined, best_18: x.best ? x.best.g : undefined,
+    players: tb.map(x => ({ name: spoken(x.name), rounds: x.n, average_18: x.avg != null ? Math.round(x.avg * 10) / 10 : undefined, best_18: x.best ? x.best.g : undefined,
       worst_18: x.s18.length ? Math.max(...x.s18.map(q => q.g)) : undefined, low_rounds_won: x.wins, skins: x.skins || undefined, money: x.paid ? x.money : undefined, birdies: x.birdies,
       worst_hole: x.worst && x.worst.over >= 3 ? { score: x.worst.score, par: x.worst.par, hole: x.worst.hole, course: x.worst.course } : undefined })) };
 }
 const SEASON_OPEN = {
   commentator: p => `${p}. A season of golf, if one can call it that.`, shockjock: p => `${p} is in the books, people, and it was a disaster!`,
-  trailer: p => `${p}. One season. Four men. Zero talent.`, sergeant: p => `${p} review, maggots. Stand up straight.`, preacher: p => `Brothers, let us look back on ${p}, a season of sin.`,
+  trailer: (p, k) => `${p}. One season. ${crew(k).replace(/^./, c => c.toUpperCase())}. Zero talent.`, sergeant: p => `${p} review, maggots. Stand up straight.`, preacher: p => `Brothers, let us look back on ${p}, a season of sin.`,
 };
 function localSeason(f, narr) {
-  const ps = f.players.slice(), lines = [], used = new Set(), say = (n, t) => { if (!used.has(n) && lines.length < 5) { used.add(n); lines.push(t); } };
-  const rich = ps.filter(p => p.money > 0).sort((a, b) => b.money - a.money)[0], poor = ps.filter(p => p.money < 0).sort((a, b) => a.money - b.money)[0];
-  if (rich) say(rich.name, `${rich.name} took home ${Math.round(rich.money)} bucks. Robbing his friends blind, every single week.`);
-  if (poor) say(poor.name, `${poor.name} donated ${Math.round(-poor.money)} bucks to the cause. Golf's most generous loser.`);
+  const ps = f.players.slice(), lines = [], used = new Set(), cap = Math.max(5, ps.length), say = (n, t) => { if (!used.has(n) && lines.length < cap) { used.add(n); lines.push(t); } };
+  const rich = ps.filter(p => p.money >= 1).sort((a, b) => b.money - a.money)[0], poor = ps.filter(p => p.money <= -1).sort((a, b) => a.money - b.money)[0];
+  if (rich) say(rich.name, `${rich.name} took home ${bucks(Math.round(rich.money))}. Robbing his friends blind, every single week.`);
+  if (poor) say(poor.name, `${poor.name} donated ${bucks(Math.round(poor.money))} to the cause. Golf's most generous loser.`);
   const champ = ps.filter(p => p.low_rounds_won).sort((a, b) => b.low_rounds_won - a.low_rounds_won)[0];
   if (champ) say(champ.name, `${champ.name} had the low round ${champ.low_rounds_won} time${champ.low_rounds_won > 1 ? 's' : ''}, and we've heard about every fucking one.`);
   const blow = ['That\'s not a score, that\'s a phone number.', 'Jesus wept, and so did his playing partners.', 'The groundskeeper still talks about it.', 'Somebody call his priest.'];
   const meh = ['Consistently mediocre, God bless him.', 'Not good, not terrible, just sad.', 'Steady as a drunk on a golf cart.'];
-  ps.filter(p => p.worst_hole).forEach(p => say(p.name, `${p.name} made a ${p.worst_hole.score} on a par ${p.worst_hole.par} at ${p.worst_hole.course}. ${blow.shift() || 'Unforgettable.'}`));
+  ps.filter(p => p.worst_hole).forEach(p => say(p.name, `${p.name} made ${an(p.worst_hole.score)} on a par ${p.worst_hole.par} at ${p.worst_hole.course}. ${blow.shift() || 'Unforgettable.'}`));
   ps.filter(p => p.average_18).forEach(p => say(p.name, `${p.name} averaged ${Math.round(p.average_18)}. ${meh.shift() || 'Thrilling.'}`));
   ps.forEach(p => say(p.name, `${p.name} played ${p.rounds} round${p.rounds > 1 ? 's' : ''} and nobody noticed.`));
   const per = f.period === 'All time' ? 'the whole sorry history' : f.period;
-  return [(SEASON_OPEN[narr] || SEASON_OPEN.commentator)(per).replace(/^./, c => c.toUpperCase()), `${f.rounds} rounds.`, ...lines, 'Same time next year, ladies.'].join(' ');
+  return capFirst([(SEASON_OPEN[narr] || SEASON_OPEN.commentator)(per, ps.length).replace(/^./, c => c.toUpperCase()), `${f.rounds} round${f.rounds === 1 ? '' : 's'}.`, ...lines, 'Same time next year, ladies.'].join(' '));
 }
 const seasonKey = () => 'season~' + (SEA.year || 'all') + (SEA.month ? '-' + SEA.month : '');
 async function makeSeasonRoast() {
@@ -212,7 +229,7 @@ ${months.length > 1 ? `<div><label class="f" for="sm">Month</label><select id="s
 ${rs.length ? `<p class="mute">${esc(seasonLabel())}: ${rs.length} round${rs.length > 1 ? 's' : ''}.</p>
 <div class="sum">${paid ? top('Top earner', byMoney[0], money(byMoney[0].money)) + (byMoney[byMoney.length - 1].money < 0 ? top('Biggest donor', byMoney[byMoney.length - 1], money(byMoney[byMoney.length - 1].money)) : '') : ''}
 ${top('Most skins', bySkins[0], bySkins[0] ? bySkins[0].skins : '')}${top('Best round', best, best ? esc(best.best.g) : '', best ? esc(shortDate(best.best.date)) : '')}${top('Low round most often', wins, wins ? wins.wins + '×' : '')}</div>
-<div class="scroll"><table class="card skt season"><thead><tr><th>Player</th><th>Rnds</th><th>Avg</th><th>Low</th><th>Skins</th>${paid ? '<th>$</th>' : ''}</tr></thead><tbody>
+<div class="scroll" tabindex="0" aria-label="Table, scrolls sideways"><table class="card skt season"><thead><tr><th>Player</th><th>Rnds</th><th>Avg</th><th>Low</th><th>Skins</th>${paid ? '<th>$</th>' : ''}</tr></thead><tbody>
 ${tb.map(x => `<tr><td>${dot(x.key)} ${esc(x.name)}</td><td>${x.n}</td><td>${x.avg != null ? f1(x.avg) : '–'}</td><td>${x.wins || ''}</td><td>${x.skins || ''}</td>${paid ? `<td class="${x.money > 0 ? 'pos' : x.money < 0 ? 'neg' : ''}">${x.paid ? money(x.money) : ''}</td>` : ''}</tr>`).join('')}</tbody></table></div>
 <p class="mute small">Avg = full 18-hole rounds. Low = times they had the lowest score in the group. $ = skins and side bets.</p>
 ${seasonRoastPanel()}` : '<p class="panel">No rounds in this period.</p>'}</div>`;

@@ -29,8 +29,9 @@ a{color:inherit}
 
 .top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;justify-content:space-between;
   background:var(--turf);color:#fff;padding:calc(env(safe-area-inset-top) + 10px) max(16px,env(safe-area-inset-right)) 10px max(16px,env(safe-area-inset-left))}
-.brand{display:flex;align-items:center;gap:8px;text-decoration:none;font:700 22px/1 var(--num);letter-spacing:.3px}
-#topinfo{font-size:14px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brand{display:flex;align-items:center;gap:8px;text-decoration:none;font:700 22px/1 var(--num);letter-spacing:.3px;flex:none}
+#topinfo{flex:1;min-width:0;text-align:right;font-size:14px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sr{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 
 .wrap{max-width:680px;margin:0 auto;padding:20px max(16px,env(safe-area-inset-left)) calc(28px + env(safe-area-inset-bottom))}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin:0 0 16px}
@@ -120,14 +121,15 @@ details#skd[open] summary{margin-bottom:10px}
 
 .pl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:10px 10px 10px 16px;margin-bottom:10px}
 .pl b{font-size:18px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pl .nm{display:flex;align-items:baseline;gap:6px;min-width:0}.pl .nm .dots{flex:none}
 .pl .sub{font-size:14px;color:var(--mute)}
 .pl .dots{color:var(--under);letter-spacing:1px}
 .step{display:flex;align-items:center;gap:6px}
 .step button{width:56px;height:56px;border-radius:14px;border:1px solid var(--line);background:var(--soft);font-size:28px;font-weight:600;cursor:pointer;touch-action:manipulation}
 .step .val{width:68px;font:700 38px/1 var(--num);background:var(--card)}
-.step .val.unset{color:var(--mute);opacity:.55;border-style:dashed}
+.step .val.unset{color:var(--mute);font-weight:500;border-style:dashed;border-width:2px;border-color:var(--mute)}
 .skrow{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;align-items:center;border-top:1px solid var(--line);padding-top:8px}
-.pill{display:inline-flex;align-items:center;gap:4px;min-height:36px;padding:4px 12px;border-radius:999px;border:1px solid var(--line);background:var(--soft);font-size:14px;font-weight:600;cursor:pointer}
+.pill{display:inline-flex;align-items:center;gap:4px;min-height:40px;padding:4px 12px;border-radius:999px;border:1px solid var(--line);background:var(--soft);font-size:14px;font-weight:600;cursor:pointer}
 .pill.auto,.pill.win{cursor:default}
 .pill.win{background:var(--flag);border-color:#e6bb00;color:#1d1a00}
 .pill.auto{color:var(--under);border-color:var(--under)}
@@ -152,7 +154,7 @@ table.skt tr.tot td{font-weight:700;background:var(--soft)}
 .val.db{color:#fff;background:var(--over);border-color:var(--over)}
 
 .strip{display:grid;grid-template-columns:repeat(9,1fr);gap:5px;margin:6px 0 16px;padding-top:3px}
-.strip button{min-width:0;height:36px;border:0;border-radius:4px;background:var(--line);font:600 13px var(--num);color:var(--mute);cursor:pointer;padding:0}
+.strip button{min-width:0;height:40px;border:0;border-radius:4px;background:var(--line);font:600 14px var(--num);color:var(--ink);cursor:pointer;padding:0}
 .strip button.done{background:var(--turf2);color:#fff}
 .strip button.cur{outline:2px solid var(--flag);outline-offset:1px}
 
@@ -169,6 +171,8 @@ table.card{border-collapse:collapse;font:600 17px var(--num);white-space:nowrap;
 .card thead th:first-child{background:var(--turf);color:#fff}
 .card .meta td{color:var(--mute);font-size:14px;height:30px}
 .card .tot{background:var(--soft);font-weight:700}
+.card thead .tot{background:var(--turf2);color:#fff}
+.skt th .cut{display:inline-block;max-width:72px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
 .card .sc span{display:inline-grid;place-items:center;width:28px;height:28px;border:1.5px solid transparent}
 .card .sc.bd span,.card .sc.eg span{border-radius:50%;border-color:currentColor}
 .card .sc.bg span,.card .sc.db span{border-radius:3px;border-color:currentColor}
@@ -178,7 +182,7 @@ table.card{border-collapse:collapse;font:600 17px var(--num);white-space:nowrap;
 
 .sum{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:16px}
 .sum .panel{margin:0;padding:14px}
-.big{font:700 44px/1 var(--num)}
+.big{font:700 clamp(28px,9vw,44px)/1 var(--num);white-space:nowrap}
 .kv{display:flex;justify-content:space-between;font-size:15px;border-top:1px solid var(--line);padding-top:6px;margin-top:8px}
 
 .ed td,.ed th{padding:4px;border-bottom:1px solid var(--line);text-align:center}
@@ -191,7 +195,10 @@ table.ed{width:100%;border-collapse:collapse}
 #modal[hidden]{display:none}
 .dlg{background:var(--card);border-radius:18px;padding:20px;max-width:420px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,.35)}
 .dlg p{font-size:17px;margin:0 0 16px}
-#toast{position:fixed;left:50%;bottom:calc(90px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#10241a;color:#fff;padding:12px 18px;border-radius:12px;z-index:30;font-size:15px;max-width:90vw}
+/* just under the header, never over the score buttons, and taps go straight through it */
+#toast{position:fixed;left:16px;right:16px;top:calc(env(safe-area-inset-top) + 60px);margin:0 auto;width:max-content;max-width:calc(100vw - 32px);background:#10241a;color:#fff;padding:12px 18px;border-radius:12px;z-index:30;font-size:15px;pointer-events:none;border:1px solid rgba(255,255,255,.3);box-shadow:0 8px 24px rgba(0,0,0,.35)}
+@media (prefers-color-scheme:dark){#toast{background:#e9f2ec;color:#0f1f17}}
+html.sun #toast{background:#000;color:#fff}
 #toast[hidden]{display:none}
 .foot{font-size:13px;color:var(--mute);margin-top:20px}
 
@@ -238,7 +245,7 @@ details{margin:12px 0}details summary{cursor:pointer;min-height:44px;display:fle
 code{font-size:14px;background:var(--soft);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
 /* GPS hole banner and stats row */
-.gpsbar{display:flex;align-items:center;gap:8px;background:var(--flag);color:#1d1a00;border-radius:14px;padding:6px 6px 6px 14px;margin-bottom:10px;font-size:16px}
+.gpsbar{position:fixed;left:12px;right:12px;bottom:calc(86px + env(safe-area-inset-bottom));z-index:6;max-width:656px;margin:0 auto;box-shadow:0 6px 20px rgba(0,0,0,.3);display:flex;align-items:center;gap:8px;background:var(--flag);color:#1d1a00;border-radius:14px;padding:6px 6px 6px 14px;margin-bottom:10px;font-size:16px}
 .gpsbar span{flex:1}.gpsbar .btn{min-height:44px;padding:6px 18px;background:var(--turf);border-color:var(--turf);color:#fff}
 .gpsbar .x{border-color:rgba(0,0,0,.2);color:#1d1a00}
 .putts{flex-wrap:wrap;gap:8px}
@@ -278,6 +285,8 @@ button.hrbar[aria-pressed="true"] .xtag{color:#fff}
 .settle h2 small{font-size:16px;font-weight:600}
 .season td:first-child,.nexth td:first-child{text-align:left;white-space:nowrap}
 .season td.pos{color:var(--turf2);font-weight:700}
+@media (prefers-color-scheme:dark){.season td.pos,.grid .used{color:#6fd58c}
+  .val.eg,.val.db,.card td.sc.eg span,.card td.sc.db span{color:#0f1f17}}
 .season td.neg{color:var(--under);font-weight:700}
 .nexth{width:100%;margin-top:6px}
 
@@ -290,6 +299,9 @@ html.sun .small{font-size:16px}
 html.sun .panel,html.sun .pl,html.sun .btn,html.sun .icon,html.sun .step button,html.sun .seg button,html.sun input,html.sun select{border-width:2px;border-color:var(--line)}
 html.sun .step button{width:60px;height:62px;font-size:32px}
 html.sun .step .val{width:74px;font-size:44px}
+html.sun .putts .step button{width:48px;height:48px;font-size:24px}html.sun .putts .step .val{width:56px;font-size:30px}
+html.sun .strip button{background:var(--soft);border:2px solid var(--line);color:#000}html.sun .strip button.done{background:var(--turf2);color:#fff}
+html.sun .season td.pos,html.sun .grid .used{color:#0f6b2c}html.sun .val.eg,html.sun .val.db,html.sun .card td.sc.eg span,html.sun .card td.sc.db span{color:#fff}
 html.sun .pl b{font-size:21px}
 html.sun .pl .sub{font-size:16px;color:#000}
 html.sun .hh .num{font-size:78px}

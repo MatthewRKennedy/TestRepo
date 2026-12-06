@@ -7,10 +7,14 @@ const topinfo = document.getElementById('topinfo');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const store = {
   get(k, d) { try { const v = localStorage.getItem('gs.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem('gs.' + k, JSON.stringify(v)); } catch (e) { toast('Could not save on this device'); } }
+  set(k, v) { try { localStorage.setItem('gs.' + k, JSON.stringify(v)); return true; } catch (e) { toast('Could not save on this device: its storage is full'); return false; } }
 };
+// ids that would reach Object.prototype if used as a plain-object key
+const badId = k => k === '__proto__' || k === 'constructor' || k === 'prototype';
+// Plain objects keyed by data (course ids, player names) have no prototype, so no name can collide with one.
+const dict = o => Object.assign(Object.create(null), o);
 const S = {
-  courses: store.get('courses', {}),
+  courses: dict(store.get('courses', {})),
   players: store.get('players', [{ name: 'Me', hcp: '' }]),
   round: store.get('round', null),
   rounds: store.get('rounds', []),
@@ -29,7 +33,16 @@ const canEdit = () => !(S.sync.url && S.sync.key) || !!S.sync.admin;
 const VIEW_ONLY = 'This phone is view-only. Sign in as admin under Shared history to make changes.';
 if (!S.skinPrefs.v2) { S.skinPrefs.net = true; if (String(S.skinPrefs.value).trim() === '') S.skinPrefs.value = '1'; S.skinPrefs.v2 = true; }
 if (S.settings.putts) { S.settings.stats = true; delete S.settings.putts; }
-const save = (...keys) => keys.forEach(k => store.set(k === 'skinPrefs' ? 'skinprefs' : k, S[k]));
+const save = (...keys) => keys.map(k => store.set(k === 'skinPrefs' ? 'skinprefs' : k, S[k])).every(Boolean);
+// A new version stamp for something that changed: never older than the copy it replaces, even if another
+// phone's clock ran fast, so the edit made last always wins.
+const stamp = o => { o.updated = Math.max(Date.now(), (Number(o.updated) || 0) + 1); return o.updated; };
+// Numbers typed on a phone: "+2" is a plus handicap (−2), and a comma can be the decimal point ("0,50").
+// Handicaps and strokes outside −20…90 aren't real and are ignored.
+const numIn = v => { const t = String(v ?? '').trim().replace(/^\+/, '-').replace(',', '.'); return t === '' || t === '-' ? NaN : Number(t); };
+const hval = v => { const x = numIn(v); return isFinite(x) && x >= -20 && x <= 90 ? x : NaN; };
+// Rounds x.5 up even when floating point stores it as x.4999…
+const roundHalf = x => Math.round(Math.round(x * 1e6) / 1e6);
 
 let toastT;
 function toast(msg) {
@@ -37,32 +50,37 @@ function toast(msg) {
   t.textContent = msg; t.hidden = false;
   clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600);
 }
+// One dialog at a time. The screen behind can't be reached while it's open; Escape, a tap outside or the phone's
+// Back button cancel it; focus goes back where it was.
+let dlgClose = null;
+function openDlg(html, pick, focusSel) {
+  return new Promise(res => {
+    if (dlgClose) dlgClose(null);
+    const prev = document.activeElement;
+    modal.innerHTML = html; modal.hidden = false; app.inert = true;
+    const key = e => { if (e.key === 'Escape') { e.preventDefault(); close(null); } };
+    const close = v => {
+      if (dlgClose !== close) return;
+      dlgClose = null; modal.hidden = true; modal.onclick = null; app.inert = false; removeEventListener('keydown', key);
+      try { if (prev && prev.isConnected) prev.focus(); } catch (e) { }
+      res(v);
+    };
+    dlgClose = close; addEventListener('keydown', key);
+    modal.onclick = e => { const v = pick(e); if (v !== undefined) close(v); else if (e.target === modal) close(null); };
+    const f = modal.querySelector(focusSel); if (f) f.focus();
+  });
+}
+addEventListener('hashchange', () => { if (dlgClose) dlgClose(null); });
 function ask(msg, ok = 'OK', cancel = 'Cancel') {
-  return new Promise(res => {
-    modal.innerHTML = `<div class="dlg" role="dialog" aria-modal="true"><p>${esc(msg)}</p><div class="row"><button class="btn" data-r="0">${esc(cancel)}</button><button class="btn pri" data-r="1">${esc(ok)}</button></div></div>`;
-    modal.hidden = false;
-    modal.onclick = e => {
-      const b = e.target.closest('[data-r]');
-      if (!b && e.target !== modal) return;
-      modal.hidden = true; modal.onclick = null;
-      res(!!b && b.dataset.r === '1');
-    };
-    modal.querySelector('[data-r="1"]').focus();
-  });
+  return openDlg(`<div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgt"><p id="dlgt">${esc(msg)}</p><div class="row"><button class="btn" data-r="0">${esc(cancel)}</button><button class="btn pri" data-r="1">${esc(ok)}</button></div></div>`,
+    e => { const b = e.target.closest('[data-r]'); return b ? b.dataset.r === '1' : undefined; }, '[data-r="1"]').then(v => v === true);
 }
-
 function choose(title, opts) {
-  return new Promise(res => {
-    modal.innerHTML = `<div class="dlg" role="dialog" aria-modal="true"><p><b>${esc(title)}</b></p><div class="choices">${opts.map((o, i) => `<button class="btn" data-c="${i}">${esc(o)}</button>`).join('')}</div><button class="btn ghost" data-c="-1" style="width:100%;margin-top:10px">Cancel</button></div>`;
-    modal.hidden = false;
-    modal.onclick = e => {
-      const b = e.target.closest('[data-c]');
-      if (!b && e.target !== modal) return;
-      modal.hidden = true; modal.onclick = null;
-      res(b && +b.dataset.c >= 0 ? opts[+b.dataset.c] : null);
-    };
-  });
+  return openDlg(`<div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgt"><p id="dlgt"><b>${esc(title)}</b></p><div class="choices">${opts.map((o, i) => `<button class="btn" data-c="${i}">${esc(o)}</button>`).join('')}</div><button class="btn ghost" data-c="-1" style="width:100%;margin-top:10px">Cancel</button></div>`,
+    e => { const b = e.target.closest('[data-c]'); return b ? (+b.dataset.c >= 0 ? opts[+b.dataset.c] : null) : undefined; }, '[data-c="0"]');
 }
+// Leave this screen for another without a Back-button stop here (redirects, and setup → first hole).
+const redirect = h => { if (location.hash === '#' + h) route(); else location.replace('#' + h); };
 
 /* ---------- formatting & geo ---------- */
 const RAD = Math.PI / 180;
@@ -92,10 +110,10 @@ const kmOrMi = m => S.settings.units === 'm' ? (m / 1000).toFixed(1) + ' km' : (
 // otherwise the course handicap (halved for 9 holes). useHcp ignores the override (for handicap records).
 function strokeCount(r, pi, useHcp) {
   const p = r.players[pi];
-  if (!useHcp && hasStrokes(p)) return Math.round(parseFloat(p.strokes));
+  if (!useHcp && hasStrokes(p)) return roundHalf(hval(p.strokes));
   if (!hasHcp(p)) return null;
-  let ch = parseFloat(p.hcp); if (r.holes.length <= 9) ch = ch / 2;
-  return Math.round(ch);
+  let ch = hval(p.hcp); if (r.holes.length <= 9) ch = ch / 2;
+  return roundHalf(ch);
 }
 // Hand out the strokes on the hardest holes first (lowest hole handicap); plus handicaps give back on the easiest.
 function recv(r, pi, useHcp) {
@@ -118,8 +136,8 @@ function totals(r, pi, from = 0, to = r.holes.length) {
   t.toPar = t.g - t.par; t.netToPar = t.net - t.par;
   return t;
 }
-const hasHcp = p => isFinite(parseFloat(p.hcp));
-const hasStrokes = p => p.strokes != null && String(p.strokes).trim() !== '' && isFinite(parseFloat(p.strokes));
+const hasHcp = p => isFinite(hval(p.hcp));
+const hasStrokes = p => isFinite(hval(p.strokes));
 const hasNet = p => hasHcp(p) || hasStrokes(p);
 // Net against the player's own course handicap, for history and stats. The scorecard's net uses the group's strokes.
 function hcpNet(r, pi, t = totals(r, pi)) {
@@ -134,13 +152,13 @@ const numOr = (v, d = null) => { if (v == null || v === '' || typeof v === 'bool
 const intOr = (v, d = null) => { const x = numOr(v, d); return x == null ? x : Math.round(x); };
 const strOf = v => v == null ? '' : String(v);
 function normRound(r) {
-  if (!r || typeof r !== 'object' || r.id == null || !Array.isArray(r.holes) || !Array.isArray(r.players) || !r.holes.length || !r.players.length) return null;
+  if (!r || typeof r !== 'object' || r.id == null || badId(String(r.id)) || !Array.isArray(r.holes) || !Array.isArray(r.players) || !r.holes.length || !r.players.length) return null;
   const holes = r.holes.slice(0, 36).map((h, i) => ({ n: intOr(h && h.n, i + 1), par: Math.min(7, Math.max(2, intOr(h && h.par, 4))), hcp: intOr(h && h.hcp), len: numOr(h && h.len, 0) }));
   const n = holes.length, players = r.players.slice(0, 8).map(p => ({ name: strOf(p && p.name).slice(0, 40), hcp: strOf(p && p.hcp).slice(0, 8), strokes: strOf(p && p.strokes).slice(0, 8), sauto: p && p.sauto === false ? false : undefined }));
   const grid = (g, f) => players.map((_, pi) => holes.map((__, i) => f(Array.isArray(g) && Array.isArray(g[pi]) ? g[pi][i] : null)));
   const rec = x => x && typeof x === 'object' && x.text != null ? { text: strOf(x.text).slice(0, 4000), narrator: strOf(x.narrator).slice(0, 20), ai: !!x.ai, audio: !!x.audio, at: numOr(x.at, 0) } : undefined;
   const k = r.skins || {}, sd = r.side;
-  const out = { id: strOf(r.id).slice(0, 60), courseId: strOf(r.courseId), courseName: strOf(r.courseName).slice(0, 120), date: /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : '2000-01-01', tee: strOf(r.tee).slice(0, 30),
+  const out = { id: strOf(r.id).slice(0, 60), courseId: strOf(r.courseId).slice(0, 60), courseName: strOf(r.courseName).slice(0, 120), date: /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : '2000-01-01', tee: strOf(r.tee).slice(0, 30),
     holes, players, s: grid(r.s, v => { const x = intOr(v); return x == null || x < 1 || x > 30 ? null : x; }), p: grid(r.p, v => { const x = intOr(v); return x == null || x < 0 || x > 15 ? null : x; }),
     fw: grid(r.fw, v => v === true ? true : v === false ? false : null), bx: grid(r.bx, v => Array.isArray(v) ? v.slice(0, 10).map(t => strOf(t).slice(0, 30)) : []),
     cur: Math.min(n - 1, Math.max(0, intOr(r.cur, 0))), stats: !!r.stats, updated: numOr(r.updated, 0),
@@ -158,13 +176,16 @@ function normRound(r) {
   if (r.hn) out.hn = strOf(r.hn).slice(0, 20);
   return out;
 }
+// Only the fields the app uses are kept, so nothing else a phone uploads can ride along.
+const OSM_ID = /^(way|relation|node|manual)\/[A-Za-z0-9]{1,24}$/;
 function normCourse(c) {
-  if (!c || typeof c !== 'object' || c.id == null || !Array.isArray(c.holes)) return null;
-  const rating = {};
-  Object.entries(c.rating || {}).forEach(([t, v]) => { if (v && numOr(v.cr) && numOr(v.slope)) rating[strOf(t).slice(0, 30)] = { cr: numOr(v.cr), slope: numOr(v.slope) }; });
-  return Object.assign({}, c, { id: strOf(c.id), name: strOf(c.name).slice(0, 120), manual: !!c.manual, updated: numOr(c.updated, 0), rating,
-    tees: Array.isArray(c.tees) ? c.tees.slice(0, 12).map(t => strOf(t).slice(0, 30)) : [],
-    holes: c.holes.slice(0, 36).map((h, i) => { const m = {}; Object.entries((h && h.m) || {}).forEach(([t, v]) => { if (numOr(v)) m[strOf(t).slice(0, 30)] = numOr(v); }); return { n: intOr(h && h.n, i + 1), par: Math.min(7, Math.max(2, intOr(h && h.par, 4))), hcp: intOr(h && h.hcp), m, lenM: numOr(h && h.lenM, 0) }; }) });
+  if (!c || typeof c !== 'object' || !OSM_ID.test(strOf(c.id)) || !Array.isArray(c.holes)) return null;
+  const rating = {}, lat = numOr(c.lat), lon = numOr(c.lon);
+  Object.entries(c.rating || {}).forEach(([t, v]) => { if (v && numOr(v.cr) && numOr(v.slope) && !badId(t)) rating[strOf(t).slice(0, 30)] = { cr: numOr(v.cr), slope: numOr(v.slope) }; });
+  return Object.assign({}, { id: strOf(c.id), name: strOf(c.name).slice(0, 120), manual: !!c.manual, edited: !!c.edited, updated: numOr(c.updated, 0), rating,
+    lat: lat != null && Math.abs(lat) <= 90 ? lat : undefined, lon: lon != null && Math.abs(lon) <= 180 ? lon : undefined, mapped: intOr(c.mapped, 0), missing: intOr(c.missing, 0),
+    tees: Array.isArray(c.tees) ? c.tees.slice(0, 12).map(t => strOf(t).slice(0, 30)).filter(t => t && !badId(t)) : [],
+    holes: c.holes.slice(0, 36).map((h, i) => { const m = {}; Object.entries((h && h.m) || {}).forEach(([t, v]) => { if (numOr(v) && !badId(t)) m[strOf(t).slice(0, 30)] = numOr(v); }); return { n: intOr(h && h.n, i + 1), par: Math.min(7, Math.max(2, intOr(h && h.par, 4))), hcp: intOr(h && h.hcp), m, lenM: numOr(h && h.lenM, 0) }; }) });
 }
 const skinsOn = r => !!(r.skins && r.skins.on && r.players.length > 1);
 const sk = n => n + ' skin' + (n === 1 ? '' : 's');
@@ -191,30 +212,50 @@ function skinsCalc(r) {
   }
   o.carry = blocked ? 0 : carry;
   o.total = o.won.map((w, pi) => w + o.bonus[pi]);
-  const v = parseFloat(String(k.value).replace(/[^0-9.]/g, '')), all = o.total.reduce((a, b) => a + b, 0);
-  o.money = v > 0 ? o.total.map(t => v * (t * np - all)) : null;
+  const v = Math.round(amt(k.value) * 100), all = o.total.reduce((a, b) => a + b, 0); // whole cents, so it always nets to zero
+  o.money = v > 0 ? o.total.map(t => v * (t * np - all) / 100) : null;
   return o;
 }
-const money = n => (n < 0 ? '−$' : n > 0 ? '+$' : '$') + Math.abs(n).toFixed(Math.abs(n) % 1 ? 2 : 0);
+const usd = n => { const a = Math.abs(n), d = Math.round(a * 100) % 100 ? 2 : 0; return '$' + a.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }); };
+const money = n => (n < 0 ? '−' : n > 0 ? '+' : '') + usd(n);
 const courseHole = (r, i) => { const c = S.courses[r.courseId]; return c && c.holes.find(h => h.n === r.holes[i].n); };
 
 /* ---------- players, stats and handicaps ---------- */
 const pkey = n => String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
 function rosterAdd(name) {
-  const k = pkey(name); if (!k) return null;
+  const k = pkey(name); if (!k || badId(k)) return null;
   let p = S.roster.find(x => x.key === k);
   if (!p) { p = { key: k, name: String(name).trim(), official: '' }; S.roster.push(p); save('roster'); }
-  else if (p.removed) { p.removed = false; p.updated = Date.now(); save('roster'); }
+  else if (p.removed) { p.removed = false; delete p.into; stamp(p); save('roster'); }
   return p;
 }
 const liveRoster = () => S.roster.filter(p => !p.removed);
 // Players sorted by how often they've played (recent rounds count double), most frequent first.
 function regulars() {
-  const f = {}, cut = Date.now() - 120 * 864e5;
+  const f = dict(), cut = Date.now() - 120 * 864e5;
   S.rounds.forEach(r => { const w = new Date(r.date).getTime() > cut ? 2 : 1; r.players.forEach(p => { const k = pkey(p.name); f[k] = (f[k] || 0) + w; }); });
   return liveRoster().map((p, i) => ({ p, n: f[p.key] || 0, i })).sort((a, b) => b.n - a.n || a.i - b.i).map(x => x.p);
 }
-function rosterSync() { let n = S.roster.length; S.rounds.slice().reverse().forEach(r => r.players.forEach(p => rosterAdd(p.name))); return S.roster.length !== n; }
+// New names in rounds join the roster. A name that was renamed or merged into another player (on any phone) is
+// moved over in the round too, so a round finished with the old name can't bring it back.
+function rosterSync() {
+  const n = S.roster.length, alias = p => {
+    let o = S.roster.find(x => x.key === pkey(p.name));
+    if (!o || !o.removed || !o.into) return null;
+    for (let k = 0; k < 6 && o && o.removed && o.into; k++) o = S.roster.find(x => x.key === o.into); // Bo → Robert → Rob
+    return o && !o.removed ? o : null;
+  };
+  let moved = false;
+  S.rounds.slice().reverse().forEach(r => {
+    let hit = false;
+    r.players.forEach(p => { const to = alias(p); if (to) { p.name = to.name; hit = true; } else rosterAdd(p.name); });
+    // only a phone that can upload re-dates the round; a view-only phone just shows the new name
+    if (hit && canEdit()) { stamp(r); if (S.sync.url && !S.outbox.includes(r.id)) S.outbox.push(r.id); moved = true; }
+  });
+  if (S.round) S.round.players.forEach(p => { const to = alias(p); if (to) p.name = to.name; });
+  if (moved) save('rounds', 'outbox');
+  return S.roster.length !== n;
+}
 const colorSlot = key => { const i = S.roster.findIndex(x => x.key === key); return (i < 0 ? 0 : i) % 8 + 1; };
 
 // Fairway hit (true/false/null) only counts on par 4s and 5s; GIR is worked out from score and putts.
@@ -249,13 +290,15 @@ function differential(r, pi) {
   const rc = recv(r, pi, true), has = hasHcp(r.players[pi]);
   const ags = r.s[pi].reduce((t, v, i) => t + Math.min(v, r.holes[i].par + (has ? 2 + rc[i] : 5)), 0);
   const rt = ratingOf(r);
-  return Math.round(113 / rt.slope * (ags - rt.cr) * 10) / 10;
+  return roundHalf(113 / rt.slope * (ags - rt.cr) * 10) / 10;
 }
 const WHS = { 3: [1, -2], 4: [1, -1], 5: [1, 0], 6: [2, -1], 7: [2, 0], 8: [2, 0], 9: [3, 0], 10: [3, 0], 11: [3, 0], 12: [4, 0], 13: [4, 0], 14: [4, 0], 15: [5, 0], 16: [5, 0], 17: [6, 0], 18: [6, 0], 19: [7, 0], 20: [8, 0] };
 function hIndex(diffs) { // newest first
   const d = diffs.slice(0, 20); if (d.length < 3) return null;
   const [k, adj] = WHS[d.length], low = d.slice().sort((a, b) => a - b).slice(0, k);
-  return Math.min(54, Math.round((low.reduce((a, b) => a + b, 0) / k + adj) * 10) / 10);
+  // in whole tenths, so the average of 12.1 and 12.2 rounds to 12.2 rather than floating point's 12.1
+  const tenths = low.reduce((a, b) => a + Math.round(b * 10), 0);
+  return Math.min(54, (Math.floor((2 * tenths + k) / (2 * k)) + adj * 10) / 10);
 }
 const sortRounds = () => S.rounds.sort((a, b) => b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)));
 // Every round a player appears in, newest first, with the numbers the stats screens need.
@@ -267,19 +310,23 @@ function playerRecords(key) {
     t.net = hcpNet(r, pi, t); t.netToPar = t.net - t.par;
     const SK = skinsOn(r) ? skinsCalc(r) : null;
     out.push({ r, pi, date: r.date, course: r.courseName, courseId: r.courseId, n: r.holes.length, full, t, st,
-      diff: differential(r, pi), hcp: hasHcp(r.players[pi]) ? parseFloat(r.players[pi].hcp) : null, netOk: hasNet(r.players[pi]), skins: SK ? SK.total[pi] : null });
+      diff: differential(r, pi), hcp: hasHcp(r.players[pi]) ? hval(r.players[pi].hcp) : null, netOk: hasNet(r.players[pi]), skins: SK ? SK.total[pi] : null });
   }
   return out;
 }
 function playerIndex(key) { const recs = playerRecords(key); return hIndex(recs.map(x => x.diff).filter(d => d != null)); }
 function indexFor(key) {
-  const p = S.roster.find(x => x.key === key), off = p && parseFloat(p.official);
+  const p = S.roster.find(x => x.key === key), off = p ? numIn(p.official) : NaN;
   if (isFinite(off)) return { v: off, src: 'official' };
   const v = playerIndex(key); return v == null ? null : { v, src: 'calculated' };
 }
-function courseHcp(idx, c, tee) {
-  const t = c && c.rating && (c.rating[tee || 'default'] || c.rating.default), par = c ? c.holes.slice(0, 18).reduce((a, h) => a + h.par, 0) : 72;
-  return Math.round(t && t.cr && t.slope ? idx * t.slope / 113 + (t.cr - par) : idx);
+// The 18-hole course handicap (halved later for 9 holes). On a 9-hole course the rating can be the 18-hole one
+// printed on the card (over 50) or a 9-hole rating; either way it's turned into an 18-hole number.
+function courseHcp(idx, c, tee, exact) {
+  const t = c && c.rating && (c.rating[tee || 'default'] || c.rating.default), hs = c ? c.holes.slice(0, 18) : [], par = hs.length ? hs.reduce((a, h) => a + h.par, 0) : 72;
+  let v = idx;
+  if (t && t.cr && t.slope) v = hs.length <= 9 ? idx * t.slope / 113 + (t.cr > 50 ? t.cr - 2 * par : 2 * (t.cr - par)) : idx * t.slope / 113 + (t.cr - par);
+  return exact ? v : roundHalf(v);
 }
 const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
 const f1 = v => v == null ? '–' : (Math.round(v * 10) / 10).toFixed(1);

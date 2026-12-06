@@ -13,7 +13,7 @@ async function sheetApi(url, key, body, ms = 45000) {
     let j; try { j = await r.json(); } catch (e) { throw new Error('that address is not the scorecard script'); }
     if (!j.ok) { const er = new Error(j.error || 'sheet error'); er.code = j.code; throw er; }
     return j;
-  } catch (e) { if (e.code) throw e; throw new Error(e.name === 'AbortError' ? 'the sheet took too long' : e.message === 'Failed to fetch' ? 'could not reach the sheet' : e.message); }
+  } catch (e) { if (typeof e.code === 'string') throw e; throw new Error(e.name === 'AbortError' ? 'the sheet took too long' : e.message === 'Failed to fetch' ? 'could not reach the sheet' : e.message); }
   finally { clearTimeout(t); }
 }
 const stripCourse = c => Object.assign({}, c, { nogeo: undefined, holes: c.holes.map(h => { const o = Object.assign({}, h); delete o.geom; delete o.green; return o; }) });
@@ -23,54 +23,77 @@ function sheetRows(r) {
   return r.players.map((p, pi) => {
     const t = totals(r, pi), st = statTotals(r, pi), d = differential(r, pi), hs = [];
     for (let k = 0; k < 18; k++) hs.push('');
-    r.holes.forEach((h, i) => { const k = h.n >= 1 && h.n <= 18 ? h.n - 1 : i; if (k < 18 && r.s[pi][i] != null) hs[k] = r.s[pi][i]; }); // back nine lands under H10-H18
-    return [r.date, r.courseName, teeName(r.tee), r.holes.length, p.name, t.thru ? t.g : '', t.thru ? t.toPar : '', hasHcp(p) ? parseFloat(p.hcp) : '',
-      hasStrokes(p) ? parseFloat(p.strokes) : '', hasNet(p) && t.thru ? hcpNet(r, pi, t) : '', d ?? '', SK ? SK.total[pi] : '', SK && SK.money ? SK.money[pi] : '',
+    // holes 1-18 land under their own number (a back nine under H10-H18); on a 27-hole course they go in the order played
+    const nums = r.holes.map(h => h.n), own = nums.every(n => n >= 1 && n <= 18) && new Set(nums).size === nums.length;
+    r.holes.forEach((h, i) => { const k = own ? h.n - 1 : i; if (k < 18 && r.s[pi][i] != null) hs[k] = r.s[pi][i]; });
+    return [r.date, r.courseName, teeName(r.tee), r.holes.length, p.name, t.thru ? t.g : '', t.thru ? t.toPar : '', hasHcp(p) ? hval(p.hcp) : '',
+      hasStrokes(p) ? hval(p.strokes) : '', hasNet(p) && t.thru ? hcpNet(r, pi, t) : '', d ?? '', SK ? SK.total[pi] : '', SK && SK.money ? cents(SK.money[pi]) : '',
       r.stats && st.pHoles ? st.putts : '', r.stats && st.firN ? `${st.fir} of ${st.firN}` : '', r.stats && st.girN ? `${st.gir} of ${st.girN}` : '', ...hs, r.id];
   });
 }
 let syncing = null;
+const UP_CHUNK = 8; // rounds per request: a big backlog goes up in pieces, each well inside Apps Script's time limit
 function syncNow(force) {
   if (!S.sync.url || !S.sync.key) return Promise.resolve();
   if (syncing) return syncing;
-  const admin = S.sync.admin;
+  const admin = S.sync.admin, url = S.sync.url;
   if (!force && Date.now() - S.sync.last < 120000 && !(admin && (S.outbox.length || S.delbox.length))) return Promise.resolve();
   syncing = (async () => {
-    // view-only phones only read; anything waiting stays queued until this phone signs in as admin
-    const sentR = admin ? S.outbox.slice() : [], sentD = admin ? S.delbox.slice() : [];
-    const rounds = sentR.map(id => S.rounds.find(r => r.id === id)).filter(Boolean)
-      .map(r => ({ id: r.id, updated: r.updated || 0, json: JSON.stringify(Object.assign({}, r, { synced: undefined })), rows: sheetRows(r) }));
-    const courses = !admin ? [] : Object.values(S.courses).filter(c => c.edited && (c.updated || 0) > (c.pushed || 0)).map(c => ({ id: c.id, updated: c.updated || 0, json: JSON.stringify(stripCourse(c)) }));
-    const players = !admin ? [] : S.roster.filter(p => (p.updated || 0) > (p.pushed || 0)).map(p => ({ key: p.key, updated: p.updated, json: JSON.stringify(p) }));
     try {
-      const j = await sheetApi(S.sync.url, S.sync.key, { action: 'sync', admin: admin || undefined, rounds, courses, players, deletes: sentD });
-      if (admin && j.viewKey) S.sync.key = j.viewKey;
-      if (j.recapKeys) S.sync.recapKeys = j.recapKeys;
-      S.sync.role = j.role || (admin ? 'admin' : 'viewer'); if (j.scorerSet !== undefined) S.sync.scorerSet = j.scorerSet;
-      // a round changed while this upload was on its way stays queued for the next one
-      S.outbox = S.outbox.filter(id => { const x = rounds.find(q => q.id === id); if (!x) return !sentR.includes(id); const now = S.rounds.find(q => q.id === id); return !!now && (now.updated || 0) !== x.updated; });
-      S.delbox = S.delbox.filter(id => !sentD.includes(id));
-      courses.forEach(x => { S.courses[x.id].pushed = x.updated; });
-      players.forEach(x => { const p = S.roster.find(q => q.key === x.key); if (p) p.pushed = x.updated; });
-      mergeRemote(j);
-      Object.assign(S.sync, { last: Date.now(), err: '', sheet: j.sheet || S.sync.sheet });
+      for (let pass = 0; pass < 60; pass++) if (!await syncPass(admin, url)) break;
     } catch (e) {
       // the admin password was changed on another phone: drop to view-only and keep any changes queued
-      if (e.code === 'badadmin' && admin) { S.sync.admin = ''; S.sync.role = 'viewer'; S.sync.err = ''; toast('The password this phone signed in with was changed. It\'s view-only until you sign in again.'); }
-      else S.sync.err = e.message || 'sync failed';
-    }
+      if (e.code === 'badadmin' && admin && S.sync.admin === admin) { S.sync.admin = ''; S.sync.role = 'viewer'; S.sync.err = ''; toast('The password this phone signed in with was changed. It\'s view-only until you sign in again.'); }
+      else if (S.sync.url === url) S.sync.err = e.message || 'sync failed';
+    } finally { syncing = null; }
     save('sync', 'outbox', 'delbox', 'rounds', 'courses', 'roster');
-    syncing = null;
     const v = (location.hash.slice(1) || 'home').split('-')[0];
     const typing = document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
     if (!typing && ['home', 'history', 'players', 'player', 'courses', 'course', 'trends', 'sync'].includes(v)) route();
   })();
   return syncing;
 }
+// One request: up to UP_CHUNK queued rounds plus any deletes, course and player changes. Returns true if more rounds are waiting.
+async function syncPass(admin, url) {
+  // view-only phones only read; anything waiting stays queued until this phone signs in as admin
+  const sentD = admin ? S.delbox.slice() : [], sentR = [], rounds = [];
+  let bad = 0;
+  if (admin) for (const id of S.outbox) {
+    if (rounds.length >= UP_CHUNK) break;
+    sentR.push(id);
+    const r = S.rounds.find(q => q.id === id); if (!r) continue;
+    try { rounds.push({ id: r.id, updated: r.updated || 0, json: JSON.stringify(Object.assign({}, r, { synced: undefined })), rows: sheetRows(r) }); }
+    catch (e) { bad++; } // a round that can't be written out stays on this phone rather than block every other one
+  }
+  const more = S.outbox.length > sentR.length;
+  const courses = !admin ? [] : Object.values(S.courses).filter(c => c.edited && (c.updated || 0) > (c.pushed || 0)).map(c => ({ id: c.id, updated: c.updated || 0, json: JSON.stringify(stripCourse(c)) }));
+  const players = !admin ? [] : S.roster.filter(p => (p.updated || 0) > (p.pushed || 0)).map(p => ({ key: p.key, updated: p.updated, json: JSON.stringify(p) }));
+  // while more rounds are queued behind these, skip downloading the history: the last request fetches it once
+  const j = await sheetApi(url, S.sync.key, { action: 'sync', admin: admin || undefined, rounds, courses, players, deletes: sentD, upOnly: more || undefined }, rounds.length > 2 ? 90000 : 45000);
+  if (S.sync.url !== url) return false; // this phone was pointed at another sheet meanwhile
+  if (admin && j.viewKey) S.sync.key = j.viewKey;
+  if (j.recapKeys) S.sync.recapKeys = j.recapKeys;
+  S.sync.role = j.role || (admin ? 'admin' : 'viewer'); if (j.scorerSet !== undefined) S.sync.scorerSet = j.scorerSet;
+  // a round changed while this upload was on its way stays queued for the next one
+  S.outbox = S.outbox.filter(id => { if (!sentR.includes(id)) return true; const x = rounds.find(q => q.id === id); if (!x) return false; const now = S.rounds.find(q => q.id === id); return !!now && (now.updated || 0) !== x.updated; });
+  S.delbox = S.delbox.filter(id => !sentD.includes(id));
+  courses.forEach(x => { if (S.courses[x.id]) S.courses[x.id].pushed = x.updated; });
+  players.forEach(x => { const p = S.roster.find(q => q.key === x.key); if (p) p.pushed = x.updated; });
+  // rounds the sheet refused: deleted on another phone, or not a valid round
+  const rej = Array.isArray(j.rejected) ? j.rejected : [], gone = rej.filter(x => x && x.why === 'deleted').map(x => String(x.id));
+  if (gone.length) { S.rounds = S.rounds.filter(r => !gone.includes(String(r.id))); toast(gone.length > 1 ? gone.length + ' rounds were deleted on another phone, so they were removed here too' : 'That round was deleted on another phone, so it was removed here too'); }
+  if (rej.length > gone.length || bad) toast('A round couldn\'t be saved to the sheet. It\'s still on this phone.');
+  if (Array.isArray(j.rounds)) mergeRemote(j); else save('rounds');
+  Object.assign(S.sync, { last: Date.now(), err: '', sheet: /^https:\/\/docs\.google\.com\//.test(j.sheet || '') ? j.sheet : S.sync.sheet });
+  save('sync', 'outbox', 'delbox', 'courses', 'roster');
+  return more && sentR.length > 0;
+}
 function mergeRemote(j) {
-  const remote = new Map((j.rounds || []).map(x => [String(x.id), x]));
-  // a round this phone got from the sheet but the sheet no longer has was deleted on another phone
-  S.rounds = S.rounds.filter(r => !r.synced || remote.has(String(r.id)) || S.outbox.includes(r.id));
+  const remote = new Map((j.rounds || []).map(x => [String(x.id), x])), dead = new Set((Array.isArray(j.deleted) ? j.deleted : []).map(String));
+  // a round this phone got from the sheet but the sheet no longer has was deleted on another phone;
+  // a round the sheet lists as deleted goes even if this phone never synced it
+  S.rounds = S.rounds.filter(r => !dead.has(String(r.id)) && (!r.synced || remote.has(String(r.id)) || S.outbox.includes(r.id)));
+  S.outbox = S.outbox.filter(id => !dead.has(String(id)));
   for (const [id, x] of remote) {
     let r; try { r = normRound(JSON.parse(x.json)); } catch (e) { continue; }
     if (!r || r.id !== id) continue;
@@ -86,17 +109,19 @@ function mergeRemote(j) {
     const lc = S.courses[rc.id];
     if (!lc) { S.courses[rc.id] = Object.assign(rc, { nogeo: !rc.manual, pushed: rc.updated }); continue; }
     if ((rc.updated || 0) <= (lc.updated || 0)) continue;
+    // the group's scorecard wins (holes and tees removed there go here too); this phone keeps its own map of each hole
     lc.name = rc.name; lc.rating = rc.rating; lc.edited = true; lc.updated = lc.pushed = rc.updated;
-    rc.holes.forEach(h => { const o = lc.holes.find(q => q.n === h.n); if (o) Object.assign(o, { par: h.par, hcp: h.hcp, m: Object.assign({}, o.m, h.m) }); else lc.holes.push(h); });
-    lc.tees = [...new Set([...(lc.tees || []), ...(rc.tees || [])])];
+    lc.holes = rc.holes.map(h => { const o = lc.holes.find(q => q.n === h.n); return o ? Object.assign({}, h, { geom: o.geom, green: o.green, lenM: o.lenM || h.lenM }) : h; });
+    if (rc.tees.length || !lc.tees) lc.tees = rc.tees;
   }
   for (const x of j.players || []) {
     let rp; try { rp = JSON.parse(x.json); } catch (e) { continue; }
     if (!rp || typeof rp.key !== 'string') continue;
-    rp = { key: rp.key.slice(0, 40), name: strOf(rp.name).slice(0, 40), official: numOr(rp.official) == null ? '' : String(numOr(rp.official)), removed: !!rp.removed, updated: numOr(rp.updated, 0) };
+    rp = { key: rp.key.slice(0, 40), name: strOf(rp.name).slice(0, 40), official: numOr(rp.official) == null ? '' : String(numOr(rp.official)), removed: !!rp.removed, into: strOf(rp.into).slice(0, 40), updated: numOr(rp.updated, 0) };
+    if (!rp.key || badId(rp.key)) continue;
     const lp = S.roster.find(p => p.key === rp.key);
-    if (!lp) S.roster.push({ key: rp.key, name: rp.name, official: rp.official || '', removed: !!rp.removed, updated: rp.updated, pushed: rp.updated });
-    else if ((rp.updated || 0) > (lp.updated || 0)) Object.assign(lp, { name: rp.name, official: rp.official || '', removed: !!rp.removed, updated: rp.updated, pushed: rp.updated });
+    if (!lp) S.roster.push({ key: rp.key, name: rp.name, official: rp.official || '', removed: !!rp.removed, into: rp.into || undefined, updated: rp.updated, pushed: rp.updated });
+    else if ((rp.updated || 0) > (lp.updated || 0)) Object.assign(lp, { name: rp.name, official: rp.official || '', removed: !!rp.removed, into: rp.into || undefined, updated: rp.updated, pushed: rp.updated });
   }
   sortRounds(); rosterSync();
 }
@@ -146,7 +171,7 @@ function syncView() {
   app.innerHTML = `<div class="wrap"><h1>Shared history</h1>
 <p>Finished rounds save to a Google Sheet your group can open, and every phone with the app shows everyone's history, handicaps and trends.</p>
 ${on ? `<section class="panel"><p><b>${S.sync.err ? 'Not synced' : 'Connected'}</b> · ${isScorer() ? 'scorer' : S.sync.admin ? 'admin' : 'view-only'} · ${S.sync.err ? esc(S.sync.err) : 'last synced ' + esc(ago(S.sync.last))}${waiting()}</p>
-<div class="row"><button class="btn dark" data-a="syncnow">Sync now</button>${S.sync.sheet ? `<a class="btn" href="${esc(S.sync.sheet)}" target="_blank" rel="noopener">Open the Google Sheet</a>` : ''}</div></section>
+<div class="row"><button class="btn dark" data-a="syncnow">Sync now</button>${/^https:\/\/docs\.google\.com\//.test(S.sync.sheet) ? `<a class="btn" href="${esc(S.sync.sheet)}" target="_blank" rel="noopener">Open the Google Sheet</a>` : ''}</div></section>
 ${adminPanel()}
 <section class="panel"><h3>Invite your group</h3><p class="mute">Send this link to your playing partners. Opening it on their phone connects their app to the same history, <b>view-only</b>: they can see everything but can't change anything. The link doesn't include the admin password.</p>
 <button class="btn pri" data-a="invite">Share invite link</button></section>
@@ -159,10 +184,18 @@ ${on ? SETUP_STEPS + '</details>' : '</section>'}</div>`;
 }
 function joinView(arg) {
   let cfg = null; try { cfg = JSON.parse(b64d(arg)); } catch (e) { }
-  if (!cfg || !cfg.u || !cfg.k) { toast('That invite link is incomplete'); return go('home'); }
-  app.innerHTML = `<div class="wrap"><h1>Join your group's history</h1><p>This connects the app on this phone to your group's shared Google Sheet, so you'll see everyone's rounds, handicaps and trends.</p>
+  if (!cfg || typeof cfg.u !== 'string' || typeof cfg.k !== 'string' || !cfg.u || !cfg.k) { toast('That invite link is incomplete'); return location.replace('#home'); }
+  // already connected somewhere else: say so plainly, because a link can point this phone at anyone's script
+  const other = S.sync.url && S.sync.url !== cfg.u.trim();
+  if (!other && S.sync.url && cfg.k === S.sync.key) { toast('This phone is already connected to that group'); return location.replace('#sync'); }
+  app.innerHTML = `<div class="wrap"><h1>Join ${other ? 'a different' : 'your group\'s'} history</h1>
+${other ? `<section class="panel warn"><p><b>This phone is already connected to a group${S.sync.admin ? ', signed in as ' + (isScorer() ? 'scorer' : 'admin') : ''}.</b> This link points to a different script (${esc(scriptTag(cfg.u))}; yours is ${esc(scriptTag(S.sync.url))}). Only switch if you trust whoever sent it.${S.sync.admin ? ' This phone will be signed out, and <b>don\'t type your admin password</b> into the new one unless it\'s yours.' : ''}</p></section>` : ''}
+<p>This connects the app on this phone to ${other ? 'another' : 'your group\'s'} shared Google Sheet, so you'll see everyone's rounds, handicaps and trends.</p>
 <p class="mute">You'll be able to see everything, view-only. Only your group's admin keeps score and makes changes.</p>
-<button class="btn pri big" data-a="dojoin" data-u="${esc(cfg.u)}" data-k="${esc(cfg.k)}">Join</button><p><a href="#home">Not now</a></p></div>`;
+<button class="btn ${other ? 'danger' : 'pri'} big" data-a="dojoin" data-u="${esc(cfg.u)}" data-k="${esc(cfg.k)}">${other ? 'Switch to this group' : 'Join'}</button><p><a href="#home">Not now</a></p></div>`;
+}
+// A short, readable tag for a script address, so two can be told apart.
+function scriptTag(u) { const m = String(u).match(/\/s\/([\w-]+)/); return m ? 'script …' + m[1].slice(-8) : 'unknown script';
 }
 async function connect(url, key, admin) {
   url = url.trim(); key = key.trim(); admin = (admin || '').trim();
@@ -171,7 +204,9 @@ async function connect(url, key, admin) {
   toast('Connecting…');
   try { await sheetApi(url, key, { action: 'sync', admin: admin || undefined }); }
   catch (e) { return toast('Could not connect: ' + e.message); }
-  Object.assign(S.sync, { url, key, admin, last: 0, err: '' });
+  // a different sheet: nothing here has been synced to it yet, so nothing is dropped as "deleted there", and admin uploads it all
+  if (url !== (S.sync.url || S.sync.home)) { S.rounds.forEach(r => { delete r.synced; }); S.delbox = []; save('rounds', 'delbox'); }
+  Object.assign(S.sync, { url, key, admin, last: 0, err: '', home: url });
   if (admin) queueLocal();
   save('sync', 'outbox', 'roster');
   await syncNow(true);
@@ -213,9 +248,10 @@ const syncActs = {
   },
   async unsync() {
     if (!await ask('Disconnect this phone from the shared history? Rounds already on this phone stay here.', 'Disconnect')) return;
-    Object.assign(S.sync, { url: '', key: '', admin: '', last: 0, err: '', sheet: '' }); S.rounds.forEach(r => { delete r.synced; }); save('sync', 'rounds'); go('sync');
+    // rounds keep their "synced" mark: reconnecting to the same sheet then still drops rounds deleted there meanwhile
+    Object.assign(S.sync, { home: S.sync.url, url: '', key: '', admin: '', last: 0, err: '', sheet: '' }); save('sync'); go('sync');
   },
-  dojoin: b => connect(b.dataset.u, b.dataset.k),
+  dojoin: b => connect(b.dataset.u, b.dataset.k, b.dataset.u.trim() === S.sync.url ? S.sync.admin : ''),
   async clearkeys() { if (await ask('Remove both roast keys from the Google Sheet script?', 'Remove')) saveKeys({ anthropicKey: '', elevenKey: '' }, 'Keys removed'); },
   async adminout() {
     if (!await ask(`Sign out of ${isScorer() ? 'scorer' : 'admin'} on this phone? It stays connected, view-only.`, 'Sign out')) return;
@@ -236,13 +272,13 @@ document.addEventListener('submit', e => {
   if (id === 'admf') { e.preventDefault(); adminSignIn(val('adp')); }
   if (id === 'admpw') {
     e.preventDefault(); const a = val('np1').trim();
-    if (a.length < 4) return toast('Use at least 4 characters');
+    if (a.length < 6) return toast('Use at least 6 characters');
     if (a !== val('np2').trim()) return toast("The two passwords don't match");
     adminChange({ newAdmin: a }, 'Admin password changed');
   }
   if (id === 'admsc') {
     e.preventDefault(); const a = val('nsc').trim();
-    if (a.length < 4) return toast('Use at least 4 characters');
+    if (a.length < 6) return toast('Use at least 6 characters');
     adminChange({ newScorer: a }, 'Scorer password saved. Give it to your scorer.');
   }
   if (id === 'admkey') {
