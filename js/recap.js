@@ -51,6 +51,8 @@ function roundFacts(r) {
     return o;
   });
   const f = { course: r.courseName, date: r.date, holes: r.holes.length, par: r.holes.reduce((a, h) => a + h.par, 0), players, hole_by_hole };
+  if (sideOn(r)) { f.side_bets = sideSummary(r); const m = roundMoney(r); players.forEach((o, pi) => { o.money_all_bets = m[pi]; }); }
+  const pay = settleLines(r); if (pay.length) f.settle_up = pay;
   if (SK) {
     const big = SK.hole.map((x, i) => ({ x, i })).filter(o => o.x.st === 'won').sort((a, b) => b.x.worth - a.x.worth)[0];
     f.skins_game = { dollars_per_skin: val || 'played for pride', ties_carry_over: !!k.carry, birdie_bonus: !!k.birdie,
@@ -163,7 +165,7 @@ async function audioBlob(r) {
     return await cacheAudio(key, j.audio);
   } catch (e) { return null; }
 }
-const refreshKey = key => String(key).includes('~') ? holeBarRefresh() : recapRefresh(key);
+const refreshKey = key => String(key).startsWith('season~') ? seasonRefresh() : String(key).includes('~') ? holeBarRefresh() : recapRefresh(key);
 function stopRecap() {
   if (RC.audio) { RC.audio.pause(); RC.audio = null; }
   if (window.speechSynthesis) speechSynthesis.cancel();

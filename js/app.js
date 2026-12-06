@@ -130,8 +130,9 @@ const views = {
 <button class="btn pri big" data-a="history">See history &amp; stats</button></section>`;
     else h += `<section class="hero"><h1>${r ? 'New round' : 'Ready to play?'}</h1><p>We'll use your location to find the course you're on and load its scorecard.</p>
 <button class="btn pri big" data-a="start">Find my course</button></section>`;
+    h += nextRoundPanel();
     if (recent.length && canEdit()) h += `<h3>Recent courses</h3><ul class="list">${recent.map(c => `<li><button class="item" data-a="recent" data-id="${esc(c.id)}"><span class="grow"><b>${esc(c.name)}</b><span class="mute small">${c.holes.length} holes · par ${c.holes.reduce((s, x) => s + x.par, 0)}</span></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul>`;
-    const sy = S.sync.url ? (S.sync.admin ? 'Admin · ' : 'View-only · ') + (S.sync.err ? 'not synced: ' + S.sync.err : S.sync.last ? 'synced ' + ago(S.sync.last) : 'connected') : 'Not set up: rounds stay on this phone';
+    const sy = S.sync.url ? (isScorer() ? 'Scorer · ' : S.sync.admin ? 'Admin · ' : 'View-only · ') + (S.sync.err ? 'not synced: ' + S.sync.err : S.sync.last ? 'synced ' + ago(S.sync.last) : 'connected') : 'Not set up: rounds stay on this phone';
     h += `<ul class="list">
 <li><button class="item" data-a="history"><span class="grow"><b>History &amp; stats</b><span class="mute small">${S.rounds.length} round${S.rounds.length === 1 ? '' : 's'} · handicaps, courses, trends</span></span><span aria-hidden="true">›</span></button></li>
 <li><button class="item" data-a="players"><span class="grow"><b>Players &amp; handicaps</b><span class="mute small">${S.roster.length} player${S.roster.length === 1 ? '' : 's'}</span></span><span aria-hidden="true">›</span></button></li>
@@ -140,6 +141,7 @@ const views = {
 <label class="f">Distances</label><div class="seg" style="margin-bottom:12px"><button data-a="units" data-v="yd" aria-pressed="${S.settings.units === 'yd'}">Yards</button><button data-a="units" data-v="m" aria-pressed="${S.settings.units === 'm'}">Metres</button></div>
 ${canEdit() ? `<label class="f">Roast recap after each round (explicit)</label><div class="seg" style="margin-bottom:12px"><button data-a="roast" data-v="1" aria-pressed="${roastOn()}">On</button><button data-a="roast" data-v="0" aria-pressed="${!roastOn()}">Off</button></div>` : ''}
 ${canEdit() ? `<label class="f">10-second roast of each hole</label><div class="seg" style="margin-bottom:12px">${[['ai', 'AI voice'], ['phone', 'Phone voice'], ['off', 'Off']].map(([v, l]) => `<button data-a="hroast" data-v="${v}" aria-pressed="${holeMode() === v}">${l}</button>`).join('')}</div>` : ''}
+<label class="f">Sunlight mode: bigger, high-contrast text</label><div class="seg" style="margin-bottom:12px"><button data-a="sun" data-v="1" aria-pressed="${!!S.settings.sun}">On</button><button data-a="sun" data-v="0" aria-pressed="${!S.settings.sun}">Off</button></div>
 <label class="f">Keep the screen on during a round</label><div class="seg"><button data-a="awake" data-v="1" aria-pressed="${S.settings.awake !== false}">On</button><button data-a="awake" data-v="0" aria-pressed="${S.settings.awake === false}">Off</button></div></section>
 ${installEvt ? '<button class="btn dark big" data-a="install" style="margin-bottom:12px">Install app on this phone</button>' : ''}
 <p class="foot">${standalone() ? 'Your rounds are saved on this phone.' : 'Add this app to your home screen: in Chrome tap ⋮ → Add to home screen → Install; in Samsung Internet tap ≡ → Add page to → Home screen; on iPhone use Safari → Share → Add to Home Screen. Your rounds are saved on this phone.'}</p></div>`;
@@ -178,7 +180,7 @@ ${su.players.length < 6 ? '<button class="btn ghost" data-a="addp">+ New player<
 ${strokesTools(su.players)}${hcpHint(su)}${rosterList()}
 </section>
 ${statsPanel(su)}
-${su.players.length > 1 ? skinsPanel(su.skins) : ''}
+${su.players.length > 1 ? skinsPanel(su.skins) + sidePanel(su.side = su.side || Object.assign({}, S.sidePrefs), 'sb') : ''}
 ${OSM}<div class="actbar"><button class="btn" data-a="edit">Edit scorecard</button><button class="btn pri" data-a="begin">Start round</button></div></div>`;
   },
 
@@ -197,11 +199,11 @@ ${OSM}<div class="actbar"><button class="btn" data-a="edit">Edit scorecard</butt
 ${r.stats ? statRow(r, pi, i, pv) : ''}${skr}</div>`;
     }).join('');
     app.innerHTML = `<div class="holev" id="hv">
-<div class="hh"><div class="num"><small>HOLE</small>${h.n}</div><div class="facts"><span><small>Par</small>${h.par}</span>${h.len ? `<span><small>${unit() === 'm' ? 'Metres' : 'Yards'}</small>${conv(h.len)}</span>` : ''}<span><small>Hcp</small>${h.hcp ?? '–'}</span></div><button class="icon" data-a="edit">Edit</button></div>
+<div class="hh"><div class="num"><small>HOLE</small>${h.n}</div><div class="facts"><span><small>Par</small>${h.par}</span>${h.len ? `<span><small>${unit() === 'm' ? 'Metres' : 'Yards'}</small>${conv(h.len)}</span>` : ''}<span><small>Hcp</small>${h.hcp ?? '–'}</span></div><div class="hbtns">${canUndo(r) ? '<button class="icon" data-a="undo" aria-label="Undo the last change">↶ Undo</button>' : ''}<button class="icon" data-a="edit">Edit</button></div></div>
 <div id="gpsbar"></div><div id="hrbar">${holeBar(r)}</div>
 ${hasMap ? `<div class="map ${r.players.length > 2 ? 'compact' : ''}" id="map">${holeSVG(ch, lastFix)}<div class="dist" id="dist"><small>Waiting for GPS…</small></div></div>` : `<div class="nomap mute">No map of this hole yet, so no GPS yardage. Scoring works as normal.</div>`}
 ${SK ? `<div class="skbar">${skinStatus(r, SK, i)}</div>` : ''}
-${rows}
+${ctpRow(r, i)}${rows}
 <div class="strip" aria-label="Jump to hole">${r.holes.map((x, k) => { const w = SK && SK.hole[k].st === 'won' ? r.players[SK.hole[k].p] : null; return `<button data-a="jump" data-i="${k}" class="${r.s.every(s => s[k] != null) ? 'done' : ''} ${k === i ? 'cur' : ''} ${w ? 'skwin s' + colorSlot(pkey(w.name)) : ''}" aria-label="Hole ${x.n}${w ? ', skin to ' + esc(w.name) : ''}">${x.n}</button>`; }).join('')}</div>
 <nav class="holenav"><button class="btn" data-a="prev" ${i === 0 ? 'disabled' : ''}>‹ ${i ? 'Hole ' + r.holes[i - 1].n : 'Prev'}</button><button class="btn" data-a="card">Card</button><button class="btn ${r.s.every(s => s[i] != null) ? 'pri' : 'dark'}" data-a="next">${last ? 'Finish' : 'Hole ' + r.holes[i + 1].n + ' ›'}</button></nav></div>`;
     stopWatch(); keepAwake(true);
@@ -244,17 +246,19 @@ ${hasNet(p) && x.thru ? `<div class="kv"><span>Net${hasStrokes(p) ? ' (' + esc(p
 ${r.stats ? (st => `<div class="kv"><span>Putts</span><b>${st.pHoles ? st.putts : '–'}</b></div><div class="kv"><span>Fairways</span><b>${st.firN ? st.fir + '/' + st.firN : '–'}</b></div><div class="kv"><span>Greens</span><b>${st.girN ? st.gir + '/' + st.girN : '–'}</b></div>`)(statTotals(r, pi)) : ''}${(d => d != null ? `<div class="kv"><span>Differential</span><b>${d.toFixed(1)}</b></div>` : '')(differential(r, pi))}</div>`;
     }).join('');
     app.innerHTML = `<div class="wrap"><p class="mute small">${esc(fmtDate(r.date))}${r.tee && r.tee !== 'default' ? ' · ' + esc(teeName(r.tee)) + ' tees' : ''}</p><h1>${esc(r.courseName)}</h1>
-${past ? recapPanel(r) : ''}<div class="sum">${sums}</div><div class="scroll">${t}</div>
-<p class="mute small legendline">${skinsOn(r) ? 'Shaded score = won the skin on that hole (in that player\'s colour); → = tied, skin carried. ' : ''}${r.players.some(hasNet) ? '• = handicap stroke on that hole. ' : ''}Circle = birdie or better, square = bogey or worse.</p>${skinsOn(r) ? skinsCard(r, past) : ''}
+${past ? recapPanel(r) : ''}<div class="sum">${sums}</div>${settleCard(r)}<div class="scroll">${t}</div>
+<p class="mute small legendline">${skinsOn(r) ? 'Shaded score = won the skin on that hole (in that player\'s colour); → = tied, skin carried. ' : ''}${r.players.some(hasNet) ? '• = handicap stroke on that hole. ' : ''}Circle = birdie or better, square = bogey or worse.</p>${skinsOn(r) ? skinsCard(r, past) : ''}${sideOn(r) ? sideCard(r, past) : ''}
 ${past ? `<div class="row"><button class="btn dark" data-a="share" data-id="${esc(r.id)}">Share scores</button>${canEdit() ? `<button class="btn" data-a="reopen" data-id="${esc(r.id)}">Edit scores</button><button class="btn danger" data-a="delround" data-id="${esc(r.id)}">Delete round</button>` : ''}</div>`
-      : `<div class="row"><button class="btn" data-a="resume">Back to hole ${r.holes[r.cur].n}</button><button class="btn" data-a="strokes">Strokes &amp; skin value</button><button class="btn dark" data-a="share">Share scores</button></div><div style="height:10px"></div><button class="btn pri big" data-a="finish">Finish &amp; save round</button>`}</div>`;
+      : `<div class="row"><button class="btn" data-a="resume">Back to hole ${r.holes[r.cur].n}</button><button class="btn" data-a="strokes">Strokes &amp; bets</button><button class="btn dark" data-a="share">Share scores</button></div><div style="height:10px"></div><button class="btn pri big" data-a="finish">Finish &amp; save round</button>`}</div>`;
   },
 
   strokes() {
     const r = S.round; if (!r) return go('home');
-    app.innerHTML = `<div class="wrap"><h1>Strokes &amp; skin value</h1><p class="mute">Changes apply to this round straight away: net, Stableford and skins are recalculated.</p>
+    if (r.players.length > 1 && !r.side) r.side = { nassau: '', ctp: '', presses: [], ctpWin: {} };
+    app.innerHTML = `<div class="wrap"><h1>Strokes &amp; bets</h1><p class="mute">Changes apply to this round straight away: net, Stableford and skins are recalculated.</p>
 <section class="panel">${playerRows(r.players, 'rf')}${strokesTools(r.players)}</section>
 ${skinsOn(r) ? `<section class="panel"><label class="f" for="rkv">Each skin is worth</label><div class="money"><span aria-hidden="true">$</span><input type="text" inputmode="decimal" id="rkv" data-rk="value" value="${esc(r.skins.value)}" placeholder="0" aria-label="Dollars per skin"></div></section>` : ''}
+${r.side ? sidePanel(r.side, 'rb') : ''}
 <button class="btn pri big" data-a="resume">Back to hole ${r.holes[r.cur].n}</button></div>`;
   },
   edit() {
@@ -406,7 +410,7 @@ async function pickCourse(stub) {
     catch (e) { if (!c) { toast(e.message || 'Could not load that course'); return route(); } }
     S.courses[c.id] = c; save('courses');
   }
-  S.setup = { courseId: c.id, tee: c.tees[0] || '', span: '', players: S.players.map(p => ({ name: p.name, hcp: p.hcp, auto: true })), skins: Object.assign({}, S.skinPrefs), stats: !!S.settings.stats };
+  S.setup = { courseId: c.id, tee: c.tees[0] || '', span: '', players: S.players.map(p => ({ name: p.name, hcp: p.hcp, auto: true })), skins: Object.assign({}, S.skinPrefs), side: Object.assign({}, S.sidePrefs), stats: !!S.settings.stats };
   prefill(S.setup);
   save('setup');
   if (location.hash === '#setup') route(); else location.hash = 'setup';
@@ -444,7 +448,9 @@ function moveHole(d) {
 }
 function bump(pi, key, fn) {
   if (navigator.vibrate) try { navigator.vibrate(8); } catch (e) { }
-  const r = S.round, i = r.cur; r[key][pi][i] = fn(r[key][pi][i], r.holes[i].par); save('round');
+  const r = S.round, i = r.cur, prev = r[key][pi][i], v = fn(prev, r.holes[i].par);
+  if (v !== prev) undoPush(r, { key, pi, i, prev });
+  r[key][pi][i] = v; r.updated = Date.now(); save('round');
   const y = window.scrollY; views.hole(); window.scrollTo(0, y);
 }
 function shareText(r) {
@@ -458,6 +464,8 @@ function shareText(r) {
     const SK = skinsCalc(r);
     lines.push('', 'Skins: ' + r.players.map((p, pi) => `${p.name} ${SK.total[pi]}${SK.money ? ' (' + money(SK.money[pi]) + ')' : ''}`).join(', '));
   }
+  const side = sideSummary(r); if (side.length) lines.push('', 'Side bets:', ...side.map(x => '  ' + x));
+  const pay = settleLines(r); if (pay.length) lines.push('', 'Settle up:', ...pay.map(x => '  ' + x));
   return lines.join('\n');
 }
 async function finishRound() {
@@ -544,6 +552,8 @@ const acts = {
       skins: Object.assign({}, su.skins, { net: true, types: String(su.skins.types).split(',').map(t => t.trim()).filter(Boolean).slice(0, 8) }),
     };
     if (!S.round.skins.types.length) S.round.skins.types = ['Bonus'];
+    const sd = su.side || {}; S.round.side = { nassau: String(sd.nassau || '').trim(), ctp: String(sd.ctp || '').trim(), presses: [], ctpWin: {} };
+    S.sidePrefs = { nassau: S.round.side.nassau, ctp: S.round.side.ctp }; save('sidePrefs');
     S.players = players.map(p => ({ name: p.name, hcp: p.hcp })); S.skinPrefs = su.skins; S.settings.stats = !!su.stats; save('skinPrefs', 'settings');
     players.forEach(p => rosterAdd(p.name)); GPS.offer = -1; GPS.dismissed = -1; c.used = Date.now(); S.setup = null;
     save('round', 'players', 'courses', 'setup'); go('hole');
@@ -560,11 +570,11 @@ const acts = {
   async addsk(b) {
     const r = S.round, pi = +b.dataset.p, i = r.cur, t = await choose(`Extra skin for ${r.players[pi].name} on hole ${r.holes[i].n}`, r.skins.types);
     if (!t || S.round !== r) return;
-    r.bx[pi][i].push(t); r.updated = Date.now(); save('round');
+    undoPush(r, { key: 'bx', pi, i, prev: r.bx[pi][i].slice() }); r.bx[pi][i].push(t); r.updated = Date.now(); save('round');
     const y = window.scrollY; views.hole(); window.scrollTo(0, y); toast(`${t} skin for ${r.players[pi].name}`);
   },
   rmsk(b) {
-    const r = S.round; r.bx[+b.dataset.p][r.cur].splice(+b.dataset.b, 1); save('round');
+    const r = S.round, pi = +b.dataset.p; undoPush(r, { key: 'bx', pi, i: r.cur, prev: r.bx[pi][r.cur].slice() }); r.bx[pi][r.cur].splice(+b.dataset.b, 1); r.updated = Date.now(); save('round');
     const y = window.scrollY; views.hole(); window.scrollTo(0, y);
   },
   jump: b => { holeLeft(S.round, S.round.cur); S.round.cur = +b.dataset.i; save('round'); go('hole'); },
@@ -622,6 +632,8 @@ app.addEventListener('input', e => {
   }
   if (t.dataset.rk && S.round && S.round.skins) { S.round.skins[t.dataset.rk] = t.value; S.round.updated = Date.now(); save('round'); }
   if (t.dataset.sk && S.setup) { S.setup.skins[t.dataset.sk] = t.value; save('setup'); }
+  if (t.dataset.sb && S.setup) { S.setup.side = S.setup.side || {}; S.setup.side[t.dataset.sb] = t.value; save('setup'); }
+  if (t.dataset.rb && S.round && S.round.side) { S.round.side[t.dataset.rb] = t.value; S.round.updated = Date.now(); save('round'); }
 });
 app.addEventListener('submit', async e => {
   e.preventDefault();
@@ -669,8 +681,8 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   document.addEventListener('visibilitychange', () => { if (document.hidden && S.updateReady) location.reload(); });
 }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-Object.assign(views, statViews, syncViews);
-Object.assign(acts, statActs, syncActs, recapActs);
+Object.assign(views, statViews, syncViews, { season: seasonView });
+Object.assign(acts, statActs, syncActs, recapActs, betActs);
 sortRounds(); rosterSync();
 addEventListener('online', () => syncNow(true));
 route();

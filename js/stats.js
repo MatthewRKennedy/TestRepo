@@ -1,7 +1,7 @@
 'use strict';
 /* History & stats: rounds list, players and handicaps, courses, and the trends chart. */
 
-const tabs = cur => `<nav class="tabs" aria-label="History sections">${[['history', 'Rounds'], ['players', 'Players'], ['courses', 'Courses'], ['trends', 'Trends']]
+const tabs = cur => `<nav class="tabs" aria-label="History sections">${[['history', 'Rounds'], ['players', 'Players'], ['season', 'Season'], ['courses', 'Courses'], ['trends', 'Trends']]
   .map(([h, l]) => `<a href="#${h}" ${cur === h ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
 const dot = key => `<span class="sw s${colorSlot(key)}" aria-hidden="true"></span>`;
 const syncLine = () => S.sync.url

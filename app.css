@@ -266,3 +266,32 @@ button.hrbar .xtag{margin-left:auto}
 button.hrbar[aria-pressed="true"]{background:var(--turf);border-color:var(--turf);color:#fff}
 button.hrbar[aria-pressed="true"] .xtag{color:#fff}
 .hrbar.wait{color:var(--mute);font-weight:500}
+
+/* undo, side bets, settle-up, season */
+.hbtns{display:flex;flex-direction:column;gap:6px;align-self:center}
+.hbtns .icon{align-self:stretch;white-space:nowrap}
+.ctp{padding:12px 14px;margin-bottom:10px}
+.ctp .f{display:block;margin-bottom:8px}
+.bets{margin-bottom:12px}
+.bets .item{cursor:default}
+.settle .pay{margin:0 0 8px;padding-left:20px;font-size:19px;font-weight:600;line-height:1.6}
+.settle h2 small{font-size:16px;font-weight:600}
+.season td:first-child,.nexth td:first-child{text-align:left;white-space:nowrap}
+.season td.pos{color:var(--turf2);font-weight:700}
+.season td.neg{color:var(--under);font-weight:700}
+.nexth{width:100%;margin-top:6px}
+
+/* sunlight mode: black on white, bigger type, heavier lines, whatever the phone's theme */
+html.sun{--bg:#fff;--card:#fff;--ink:#000;--mute:#1e2a23;--line:#6f7d75;--soft:#eef1ef;--under:#b0001f;--over:#0b2a86;color-scheme:light}
+html.sun body{font-size:18px}
+html.sun .small{font-size:16px}
+html.sun .panel,html.sun .pl,html.sun .btn,html.sun .icon,html.sun .step button,html.sun .seg button,html.sun input,html.sun select{border-width:2px;border-color:var(--line)}
+html.sun .step button{width:60px;height:62px;font-size:32px}
+html.sun .step .val{width:74px;font-size:44px}
+html.sun .pl b{font-size:21px}
+html.sun .pl .sub{font-size:16px;color:#000}
+html.sun .hh .num{font-size:78px}
+html.sun .facts span{font-size:34px}
+html.sun .dist{background:#000}
+html.sun .dist b{font-size:54px}
+html.sun table.card td,html.sun table.card th{font-size:16px}

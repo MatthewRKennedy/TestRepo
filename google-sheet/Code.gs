@@ -8,6 +8,8 @@
  * Two levels of access:
  *   Group passphrase – everyone in the group: view all rounds, handicaps and trends (it's in the invite link).
  *   Admin password   – keep score and change anything: save, edit or delete rounds, players, handicaps, courses.
+ *   Scorer password  – optional, set by the admin in the app: a second phone can keep score and edit rounds,
+ *                      but can't change passwords, the passphrase or the roast keys. Remove it any time.
  * Both can be changed later from the app (Shared history → Admin), signed in as admin.
  * Round roast (optional): an AI-written, uncensored 30-second recap after each round. The admin saves an
  * Anthropic API key (writes it) and an ElevenLabs API key (reads it aloud) from the app: Shared history → Admin.
@@ -47,7 +49,8 @@ function handle_(req) {
   const adminHash = props.getProperty('adminHash') || (ADMIN_PASSWORD === 'change-this-admin-password' ? '' : hash_(ADMIN_PASSWORD));
   if (viewKey === 'change-this-passphrase') return { ok: false, error: 'set GROUP_KEY in the script, then deploy again' };
   if (req.badJson) return { ok: false, error: 'bad request' };
-  let admin = false;
+  // admin: everything. scorer (optional second password): keeps score and edits rounds, but can't change passwords or keys.
+  let admin = false, role = 'viewer';
   if (req.admin) {
     // guesses from someone who knows the group passphrase count separately from strangers',
     // so a stranger hammering the URL can't lock the group's own admin out
@@ -55,20 +58,32 @@ function handle_(req) {
     const cache = CacheService.getScriptCache(), fails = Number(cache.get(bucket)) || 0;
     if (fails >= 10) return { ok: false, code: 'locked', error: 'too many wrong admin passwords; try again in 15 minutes' };
     if (!adminHash) return { ok: false, code: 'badadmin', error: 'set ADMIN_PASSWORD in the script, then deploy again' };
-    if (hash_(String(req.admin)) !== adminHash) { cache.put(bucket, String(fails + 1), 900); return { ok: false, code: 'badadmin', error: 'wrong admin password' }; }
+    const h = hash_(String(req.admin)), scorerHash = props.getProperty('scorerHash') || '';
+    if (h === adminHash) role = 'admin';
+    else if (scorerHash && h === scorerHash) role = 'scorer';
+    else { cache.put(bucket, String(fails + 1), 900); return { ok: false, code: 'badadmin', error: 'wrong admin password' }; }
     admin = true;
   } else if (String(req.key) !== viewKey) return { ok: false, code: 'badkey', error: 'wrong group passphrase' };
   // the roast: listening is for everyone, making one or saving keys is admin-only
   if (req.action === 'recapaudio') return recapAudio_(req.id);
+  const ownerOnly = req.action === 'setkeys' || req.newAdmin !== undefined || req.newKey !== undefined || req.newScorer !== undefined;
+  if (ownerOnly && role === 'scorer') return { ok: false, code: 'notadmin', error: 'only the admin can change passwords, the passphrase or the roast keys' };
   if (req.action === 'recap' || req.action === 'setkeys') {
     if (!admin) return { ok: false, code: 'viewonly', error: 'this phone is view-only; sign in as admin to make changes' };
     return req.action === 'recap' ? makeRecap_(req) : setKeys_(props, req);
   }
-  const writes = ['rounds', 'courses', 'players', 'deletes'].some(function (k) { return (req[k] || []).length; }) || req.newAdmin !== undefined || req.newKey !== undefined;
+  const writes = ['rounds', 'courses', 'players', 'deletes'].some(function (k) { return (req[k] || []).length; }) || ownerOnly;
   if (writes && !admin) return { ok: false, code: 'viewonly', error: 'this phone is view-only; sign in as admin to make changes' };
   if (req.newAdmin !== undefined) {
     if (typeof req.newAdmin !== 'string' || req.newAdmin.length < 4) return { ok: false, error: 'the admin password needs at least 4 characters' };
     props.setProperty('adminHash', hash_(String(req.newAdmin)));
+  }
+  if (req.newScorer !== undefined) {
+    if (typeof req.newScorer !== 'string') return { ok: false, error: 'bad scorer password' };
+    if (req.newScorer === '') props.deleteProperty('scorerHash');
+    else if (req.newScorer.length < 4) return { ok: false, error: 'the scorer password needs at least 4 characters' };
+    else if (hash_(req.newScorer) === adminHash) return { ok: false, error: 'use a different password from the admin password' };
+    else props.setProperty('scorerHash', hash_(req.newScorer));
   }
   if (req.newKey !== undefined) {
     if (typeof req.newKey !== 'string' || req.newKey.trim().length < 4) return { ok: false, error: 'the group passphrase needs at least 4 characters' };
@@ -100,8 +115,9 @@ function handle_(req) {
     (req.players || []).forEach(function (p) { if (p && p.key && typeof p.json === 'string') upsert_(players, p.key, [String(p.key), Number(p.updated) || 0, p.json], true); });
 
     const read = function (sh) { return body_(sh).map(function (v) { return { id: String(v[0]), updated: Number(v[1]) || 0, json: String(v[2]) }; }); };
-    const out = { ok: true, role: admin ? 'admin' : 'viewer', sheet: ss.getUrl(), rounds: read(data), courses: read(courses), players: read(players) };
-    if (admin) { out.viewKey = props.getProperty('viewKey') || GROUP_KEY; out.recapKeys = keyStatus_(props); }
+    const out = { ok: true, role: role, sheet: ss.getUrl(), rounds: read(data), courses: read(courses), players: read(players) };
+    if (admin) out.viewKey = props.getProperty('viewKey') || GROUP_KEY;
+    if (role === 'admin') { out.recapKeys = keyStatus_(props); out.scorerSet = !!props.getProperty('scorerHash'); }
     return out;
   } finally {
     lock.releaseLock();
@@ -179,6 +195,15 @@ const PRE_RULES = [
   '- 45 to 60 words, never more than 65. A text-to-speech voice reads it, so write plain spoken English: no stage directions or emoji. Say money like "twelve bucks".'
 ].join('\n');
 
+const SEASON_RULES = [
+  'You write the roast of a whole golf season (or month) for a group of golf buddies, read aloud in about 45 seconds. They asked for it uncensored, so:',
+  '- Swear freely. Be crude and savage. Religious jokes are fine.',
+  '- Hand out awards and verdicts from the numbers: who took everyone\'s money, who donated the most, the best and worst rounds, the most embarrassing hole, who never won a thing. Name every player.',
+  '- Aim everything at these guys and their golf. No slurs, and no jokes that attack people for race, ethnicity, nationality, sexuality, gender or disability.',
+  '- Stay in character as the narrator.',
+  '- 100 to 125 words, never more than 130. A text-to-speech voice reads it, so write plain spoken English: no stage directions, lists or emoji. Say money like "twelve bucks".'
+].join('\n');
+
 function keyStatus_(props) { return { claude: !!props.getProperty('ANTHROPIC_API_KEY'), voice: !!props.getProperty('ELEVENLABS_API_KEY') }; }
 function setKeys_(props, req) {
   [['anthropicKey', 'ANTHROPIC_API_KEY'], ['elevenKey', 'ELEVENLABS_API_KEY']].forEach(function (k) {
@@ -197,14 +222,14 @@ function makeRecap_(req) {
   const facts = JSON.stringify(req.facts || {});
   if (facts.length > 30000 || !req.id) return { ok: false, error: 'bad round' };
   const narrId = NARRATORS[req.narrator] ? req.narrator : 'commentator', narr = NARRATORS[narrId];
-  const kind = req.kind === 'hole' || req.kind === 'pre' ? req.kind : 'round';
+  const kind = ['hole', 'pre', 'season'].indexOf(req.kind) >= 0 ? req.kind : 'round';
   const hole = kind !== 'round'; // hole and pre-round roasts are short, not stored, voiced only if asked
   const voiceKey = req.voice === false ? '' : props.getProperty('ELEVENLABS_API_KEY'), model = props.getProperty('ELEVENLABS_MODEL') || 'eleven_v3';
   const tags = voiceKey && model === 'eleven_v3'
     ? '- You may use ' + (kind === 'hole' ? 'one audio tag' : 'up to three audio tags') + ' in square brackets to steer the delivery, such as [laughs], [sighs], [whispers], [clears throat] or [shouting].'
     : '- No square-bracket tags or sound effects.';
-  const rules = { hole: HOLE_RULES, pre: PRE_RULES, round: ROAST_RULES }[kind];
-  const what = { hole: 'The hole', pre: 'Their history together, and today\'s lineup', round: 'The round' }[kind];
+  const rules = { hole: HOLE_RULES, pre: PRE_RULES, season: SEASON_RULES, round: ROAST_RULES }[kind];
+  const what = { hole: 'The hole', pre: 'Their history together, and today\'s lineup', season: 'The season', round: 'The round' }[kind];
   const text = writeRoast_(claudeKey, rules + '\n' + tags + '\nReply with only the words to be spoken.',
     'Narrator: ' + narr.persona + '\n\n' + what + ', as JSON:\n' + facts + '\n\nWrite the roast.');
   if (text.error) return { ok: false, code: text.code || 'claude', error: text.error };

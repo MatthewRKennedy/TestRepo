@@ -46,6 +46,7 @@ function syncNow(force) {
       const j = await sheetApi(S.sync.url, S.sync.key, { action: 'sync', admin: admin || undefined, rounds, courses, players, deletes: sentD });
       if (admin && j.viewKey) S.sync.key = j.viewKey;
       if (j.recapKeys) S.sync.recapKeys = j.recapKeys;
+      S.sync.role = j.role || (admin ? 'admin' : 'viewer'); if (j.scorerSet !== undefined) S.sync.scorerSet = j.scorerSet;
       // a round changed while this upload was on its way stays queued for the next one
       S.outbox = S.outbox.filter(id => { const x = rounds.find(q => q.id === id); if (!x) return !sentR.includes(id); const now = S.rounds.find(q => q.id === id); return !!now && (now.updated || 0) !== x.updated; });
       S.delbox = S.delbox.filter(id => !sentD.includes(id));
@@ -55,7 +56,7 @@ function syncNow(force) {
       Object.assign(S.sync, { last: Date.now(), err: '', sheet: j.sheet || S.sync.sheet });
     } catch (e) {
       // the admin password was changed on another phone: drop to view-only and keep any changes queued
-      if (e.code === 'badadmin' && admin) { S.sync.admin = ''; S.sync.err = ''; toast('The admin password was changed. This phone is now view-only until you sign in again.'); }
+      if (e.code === 'badadmin' && admin) { S.sync.admin = ''; S.sync.role = 'viewer'; S.sync.err = ''; toast('The password this phone signed in with was changed. It\'s view-only until you sign in again.'); }
       else S.sync.err = e.message || 'sync failed';
     }
     save('sync', 'outbox', 'delbox', 'rounds', 'courses', 'roster');
@@ -118,12 +119,18 @@ async function saveKeys(body, done) {
   try { const j = await sheetApi(S.sync.url, S.sync.key, Object.assign({ action: 'setkeys', admin: S.sync.admin }, body)); S.sync.recapKeys = j.recapKeys; save('sync'); toast(done); go('sync'); }
   catch (e) { toast(e.message === 'bad request' || /not the scorecard script/.test(e.message) ? 'Update the Google Sheet script to the latest version first (see the steps below)' : 'Not saved: ' + e.message); }
 }
+const isScorer = () => !!S.sync.admin && S.sync.role === 'scorer';
 function adminPanel() {
-  if (!S.sync.admin) return `<section class="panel"><h3>Admin sign-in</h3><p class="mute">This phone is <b>view-only</b>: it shows all the group's rounds, handicaps and trends. To keep score or change anything, sign in with the admin password.</p>
-<form id="admf" class="search" style="margin:0"><input type="password" id="adp" placeholder="Admin password" aria-label="Admin password" autocomplete="current-password"><button class="btn dark">Sign in</button></form></section>`;
+  if (!S.sync.admin) return `<section class="panel"><h3>Admin sign-in</h3><p class="mute">This phone is <b>view-only</b>: it shows all the group's rounds, handicaps and trends. To keep score or change anything, sign in with the admin password (or the scorer password, if the admin gave you one).</p>
+<form id="admf" class="search" style="margin:0"><input type="password" id="adp" placeholder="Admin or scorer password" aria-label="Admin or scorer password" autocomplete="current-password"><button class="btn dark">Sign in</button></form></section>`;
+  if (isScorer()) return `<section class="panel"><h3>Scorer</h3><p class="mute">This phone is signed in with the <b>scorer password</b>: it can keep score, edit and delete rounds, and make roasts. Passwords, the passphrase and the roast keys can only be changed on the admin's phone.</p>
+<button class="btn" data-a="adminout">Sign out on this phone</button></section>`;
   return `<section class="panel"><h3>Admin</h3><p class="mute">This phone is signed in as admin: it can keep score, edit and delete rounds, and change players, handicaps and courses. Everyone who joins with the invite link can only view.</p>
 <button class="btn" data-a="adminout">Sign out of admin on this phone</button>
 <details ${S.sync.recapKeys && !S.sync.recapKeys.claude ? 'open' : ''}><summary>Round roast keys</summary>${roastKeysForm()}</details>
+<details><summary>Scorer password (for a second phone)</summary><form id="admsc"><p class="mute small">Give this to whoever keeps score on another phone. It can keep score and edit rounds, but can't change passwords or keys, and you can take it away any time. Status: <b>${S.sync.scorerSet ? 'set' : 'not set'}</b>.</p>
+<label class="f" for="nsc">New scorer password</label><input type="password" id="nsc" autocomplete="new-password" style="margin-bottom:10px">
+<div class="row"><button class="btn pri">Save scorer password</button>${S.sync.scorerSet ? '<button class="btn danger" type="button" data-a="clearscorer">Remove it</button>' : ''}</div></form></details>
 <details><summary>Change admin password</summary><form id="admpw"><label class="f" for="np1">New admin password</label><input type="password" id="np1" autocomplete="new-password" style="margin-bottom:10px">
 <label class="f" for="np2">Type it again</label><input type="password" id="np2" autocomplete="new-password" style="margin-bottom:10px">
 <p class="mute small" style="margin:0 0 10px">Any other phone signed in as admin is signed out and needs the new password.</p><button class="btn pri">Change password</button></form></details>
@@ -134,7 +141,7 @@ function syncView() {
   const on = S.sync.url && S.sync.key;
   app.innerHTML = `<div class="wrap"><h1>Shared history</h1>
 <p>Finished rounds save to a Google Sheet your group can open, and every phone with the app shows everyone's history, handicaps and trends.</p>
-${on ? `<section class="panel"><p><b>${S.sync.err ? 'Not synced' : 'Connected'}</b> · ${S.sync.admin ? 'admin' : 'view-only'} · ${S.sync.err ? esc(S.sync.err) : 'last synced ' + esc(ago(S.sync.last))}${waiting()}</p>
+${on ? `<section class="panel"><p><b>${S.sync.err ? 'Not synced' : 'Connected'}</b> · ${isScorer() ? 'scorer' : S.sync.admin ? 'admin' : 'view-only'} · ${S.sync.err ? esc(S.sync.err) : 'last synced ' + esc(ago(S.sync.last))}${waiting()}</p>
 <div class="row"><button class="btn dark" data-a="syncnow">Sync now</button>${S.sync.sheet ? `<a class="btn" href="${esc(S.sync.sheet)}" target="_blank" rel="noopener">Open the Google Sheet</a>` : ''}</div></section>
 ${adminPanel()}
 <section class="panel"><h3>Invite your group</h3><p class="mute">Send this link to your playing partners. Opening it on their phone connects their app to the same history, <b>view-only</b>: they can see everything but can't change anything. The link doesn't include the admin password.</p>
@@ -164,7 +171,7 @@ async function connect(url, key, admin) {
   if (admin) queueLocal();
   save('sync', 'outbox', 'roster');
   await syncNow(true);
-  toast(S.sync.err ? 'Connected, but sync failed: ' + S.sync.err : admin ? 'Connected as admin. History is shared.' : 'Connected, view-only. History is shared.');
+  toast(S.sync.err ? 'Connected, but sync failed: ' + S.sync.err : admin ? `Connected as ${isScorer() ? 'scorer' : 'admin'}. History is shared.` : 'Connected, view-only. History is shared.');
   go('sync');
 }
 // rounds and player settings made on this phone before it was admin go up once it is
@@ -178,13 +185,14 @@ async function adminSignIn(pw) {
   try { await sheetApi(S.sync.url, S.sync.key, { action: 'sync', admin: pw }); }
   catch (e) { return toast(e.code === 'badadmin' || e.code === 'locked' ? e.message.charAt(0).toUpperCase() + e.message.slice(1) : 'Could not sign in: ' + e.message); }
   S.sync.admin = pw; queueLocal(); save('sync', 'outbox', 'roster');
-  await syncNow(true); toast('Signed in as admin'); go('sync');
+  await syncNow(true); toast(isScorer() ? 'Signed in as scorer' : 'Signed in as admin'); go('sync');
 }
 async function adminChange(body, done) {
   toast('Saving…');
   try { const j = await sheetApi(S.sync.url, S.sync.key, Object.assign({ action: 'sync', admin: S.sync.admin }, body)); if (j.viewKey) S.sync.key = j.viewKey; }
   catch (e) { return toast('Not changed: ' + e.message); }
   if (body.newAdmin) S.sync.admin = body.newAdmin;
+  if (body.newScorer !== undefined) S.sync.scorerSet = !!body.newScorer;
   save('sync'); toast(done); go('sync');
 }
 const syncViews = { sync: syncView, join: joinView };
@@ -206,9 +214,10 @@ const syncActs = {
   dojoin: b => connect(b.dataset.u, b.dataset.k),
   async clearkeys() { if (await ask('Remove both roast keys from the Google Sheet script?', 'Remove')) saveKeys({ anthropicKey: '', elevenKey: '' }, 'Keys removed'); },
   async adminout() {
-    if (!await ask('Sign out of admin on this phone? It stays connected, view-only.', 'Sign out')) return;
-    S.sync.admin = ''; save('sync'); go('sync');
+    if (!await ask(`Sign out of ${isScorer() ? 'scorer' : 'admin'} on this phone? It stays connected, view-only.`, 'Sign out')) return;
+    S.sync.admin = ''; S.sync.role = 'viewer'; save('sync'); go('sync');
   },
+  async clearscorer() { if (await ask('Remove the scorer password? Any phone using it becomes view-only.', 'Remove')) adminChange({ newScorer: '' }, 'Scorer password removed'); },
 };
 document.addEventListener('submit', e => {
   const id = e.target.id, val = x => document.getElementById(x).value;
@@ -226,6 +235,11 @@ document.addEventListener('submit', e => {
     if (a.length < 4) return toast('Use at least 4 characters');
     if (a !== val('np2').trim()) return toast("The two passwords don't match");
     adminChange({ newAdmin: a }, 'Admin password changed');
+  }
+  if (id === 'admsc') {
+    e.preventDefault(); const a = val('nsc').trim();
+    if (a.length < 4) return toast('Use at least 4 characters');
+    adminChange({ newScorer: a }, 'Scorer password saved. Give it to your scorer.');
   }
   if (id === 'admkey') {
     e.preventDefault(); const k = val('nk').trim();
