@@ -112,18 +112,19 @@ async function makeRecap(r, fresh) {
   const narr = pickNarrator(), id = r.id;
   RC.busy[id] = narr; recapRefresh(id);
   let rec = null, note = '';
+  const at = Date.now();
   if (S.sync.url && S.sync.admin && navigator.onLine !== false) {
     try {
       const j = await sheetApi(S.sync.url, S.sync.key, { action: 'recap', admin: S.sync.admin, id, narrator: narr, facts: roundFacts(r) }, 150000);
-      rec = { text: j.text, narrator: j.narrator, ai: true, audio: !!j.audio, at: Date.now() };
-      if (j.audio) await cacheAudio(id, j.audio);
+      rec = { text: j.text, narrator: j.narrator, ai: true, audio: !!j.audio, at };
+      if (j.audio) await cacheAudio(takeKey(id, at), j.audio);
       if (j.voiceError) note = 'No AI voice this time (' + j.voiceError + '), so your phone reads it.';
     } catch (e) {
       note = e.code === 'nokey' ? 'Add an Anthropic API key under Shared history → Admin for AI-written roasts. This one is from the built-in joke book.'
         : 'The AI roast didn\'t work (' + e.message + '), so here\'s one from the built-in joke book.';
     }
   } else note = S.sync.url ? '' : 'AI-written roasts need Shared history set up with an Anthropic key. This one is from the built-in joke book.';
-  if (!rec) rec = { text: localRoast(roundFacts(r), narr), narrator: narr, ai: false, audio: false, at: Date.now() };
+  if (!rec) rec = { text: localRoast(roundFacts(r), narr), narrator: narr, ai: false, audio: false, at };
   delete RC.busy[id];
   const live = S.rounds.find(x => x.id === id) || r;
   live.recap = rec; live.updated = Date.now();
@@ -149,14 +150,20 @@ async function cachedBlob(key) {
   try { const c = await caches.open(RC.cacheName), hit = await c.match(audioKey(key)); if (hit) return await hit.blob(); } catch (e) { }
   return null;
 }
+const takeKey = (id, at) => id + '@' + (at || 0);
 async function audioBlob(r) {
-  if (RC.mem && RC.mem[r.id]) return RC.mem[r.id];
-  try { const c = await caches.open(RC.cacheName), hit = await c.match(audioKey(r.id)); if (hit) return await hit.blob(); } catch (e) { }
-  if (!r.recap || !r.recap.audio || !S.sync.url) return null;
-  try { const j = await sheetApi(S.sync.url, S.sync.key, { action: 'recapaudio', admin: S.sync.admin || undefined, id: r.id }, 60000); return j.audio ? await cacheAudio(r.id, j.audio) : null; }
-  catch (e) { return null; }
+  if (!r.recap) return null;
+  const key = takeKey(r.id, r.recap.at), hit = await cachedBlob(key);
+  if (hit) return hit;
+  if (!r.recap.audio || !S.sync.url) return null;
+  try {
+    const j = await sheetApi(S.sync.url, S.sync.key, { action: 'recapaudio', admin: S.sync.admin || undefined, id: r.id }, 60000);
+    // the sheet keeps only the latest take: if it's a different one, sync first so the words match
+    if (!j.audio || (j.text && j.text !== r.recap.text)) return null;
+    return await cacheAudio(key, j.audio);
+  } catch (e) { return null; }
 }
-const refreshKey = key => String(key).includes('~h') ? holeBarRefresh() : recapRefresh(key);
+const refreshKey = key => String(key).includes('~') ? holeBarRefresh() : recapRefresh(key);
 function stopRecap() {
   if (RC.audio) { RC.audio.pause(); RC.audio = null; }
   if (window.speechSynthesis) speechSynthesis.cancel();
@@ -261,7 +268,8 @@ async function makeHoleRoast(r, i) {
 }
 // The small button on the hole screen for the hole just played.
 function holeBar(r) {
-  const j = r.cur - 1; if (j < 0 || holeMode() === 'off') return '';
+  const j = r.cur - 1; if (j < 0 || (j === 0 && !(r.hr && r.hr[0]) && !RC.busy[holeKey(r, 0)])) return preBar(r);
+  if (holeMode() === 'off') return '';
   const key = holeKey(r, j), n = r.holes[j].n, rec = r.hr && r.hr[j];
   if (RC.busy[key]) return `<div class="hrbar wait"><span class="spin"></span>Hole ${n} roast coming…</div>`;
   if (!rec) return '';
@@ -290,7 +298,102 @@ function recapRefresh(id) {
   const el = document.getElementById('recap'), r = S.rounds.find(x => x.id === id);
   if (el && r) el.outerHTML = recapPanel(r);
 }
+/* ---------- pre-round roast: the group's history together ---------- */
+const preKey = r => r.id + '~pre';
+// Everything these players have done together before, for the writer. Null if they've never played together.
+function preFacts(r) {
+  const keys = r.players.map(p => pkey(p.name));
+  const past = S.rounds.filter(x => x.id !== r.id && x.players.filter(p => keys.includes(pkey(p.name))).length >= Math.min(2, keys.length))
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  if (!past.length) return null;
+  const lowWins = {};
+  past.forEach(x => {
+    const g = x.players.map((p, pi) => ({ k: pkey(p.name), t: totals(x, pi) })).filter(o => keys.includes(o.k) && o.t.thru === x.holes.length);
+    if (g.length < 2) return; const lo = Math.min(...g.map(o => o.t.g)), w = g.filter(o => o.t.g === lo);
+    if (w.length === 1) lowWins[w[0].k] = (lowWins[w[0].k] || 0) + 1;
+  });
+  const players = r.players.map((p, j) => {
+    const k = keys[j], recs = past.map(x => ({ x, pi: x.players.findIndex(q => pkey(q.name) === k) })).filter(o => o.pi >= 0);
+    const o = { name: p.name, rounds_with_this_group: recs.length };
+    if (hasStrokes(p) && parseFloat(p.strokes)) o.strokes_today = parseFloat(p.strokes);
+    const ix = indexFor(k); if (ix) o.handicap_index = Math.round(ix.v * 10) / 10;
+    if (!recs.length) return Object.assign(o, { note: 'new to this group' });
+    const full = recs.filter(q => q.x.holes.length === 18 && totals(q.x, q.pi).thru === 18).map(q => ({ g: totals(q.x, q.pi).g, d: q.x.date }));
+    if (full.length) { const gs = full.map(q => q.g); Object.assign(o, { average_18: Math.round(avg(gs) * 10) / 10, best_18: Math.min(...gs), worst_18: Math.max(...gs) }); }
+    if (full.length >= 4) { const recent = avg(full.slice(0, 2).map(q => q.g)), before = avg(full.slice(2).map(q => q.g)); o.trend = recent > before + 1.5 ? `getting worse: last two average ${Math.round(recent)}, before that ${Math.round(before)}` : recent < before - 1.5 ? `getting better: last two average ${Math.round(recent)}, before that ${Math.round(before)}` : 'no change'; }
+    o.lowest_score_in_group = lowWins[k] || 0;
+    let skins = 0, money = 0, bucks = false, blow = null; const here = {};
+    recs.forEach(({ x, pi }) => {
+      if (skinsOn(x)) { const SK = skinsCalc(x); skins += SK.total[pi]; if (SK.money) { money += SK.money[pi]; bucks = true; } }
+      x.holes.forEach((h, i) => {
+        const v = x.s[pi][i]; if (v == null) return;
+        if (!blow || v - h.par > blow.over) blow = { over: v - h.par, score: v, par: h.par, hole: h.n, course: x.courseName, date: x.date };
+        if (x.courseId === r.courseId) (here[h.n] = here[h.n] || []).push(v - h.par);
+      });
+    });
+    if (skins) o.skins_won_all_time = skins;
+    if (bucks) o.money_all_time = Math.round(money * 100) / 100;
+    if (blow && blow.over >= 3) { const { over, ...b } = blow; o.worst_hole_ever = b; }
+    const nem = Object.entries(here).filter(([, v]) => v.length >= 2).map(([n, v]) => ({ hole: +n, avg_over_par: Math.round(avg(v) * 10) / 10, times: v.length })).sort((a, b) => b.avg_over_par - a.avg_over_par)[0];
+    if (nem && nem.avg_over_par >= 1) o.nemesis_hole_today = nem;
+    return o;
+  });
+  const last = past[0], lk = last.players.map(p => pkey(p.name)), SK = skinsOn(last) ? skinsCalc(last) : null;
+  const lastRound = { date: last.date, course: last.courseName, results: last.players.map((p, pi) => { const t = totals(last, pi), x = { name: p.name, gross: t.thru ? t.g : null }; if (SK) { x.skins = SK.total[pi]; if (SK.money) x.money = SK.money[pi]; } return x; }).filter((_, pi) => keys.includes(lk[pi])) };
+  return { course_today: r.courseName, holes_today: r.holes.length, rounds_together: past.length, first_round_together: past[past.length - 1].date, at_this_course_before: past.filter(x => x.courseId === r.courseId).length,
+    skins_today: skinsOn(r) ? (parseFloat(String(r.skins.value).replace(/[^0-9.]/g, '')) > 0 ? `$${r.skins.value} a skin` : 'skins, no money') : 'no skins', players, last_round: lastRound };
+}
+const PRE_OPEN = {
+  commentator: n => `Good morning, and welcome to round ${n} of this long-running tragedy.`,
+  shockjock: n => `It's tee time, people, and these four idiots are back for round ${n}!`,
+  trailer: n => `In a world where nobody learns anything... round ${n}.`,
+  sergeant: n => `Fall in, maggots. Round ${n}. God help us all.`,
+  preacher: n => `Brothers, we gather for round ${n}. Let us pray, because Lord knows your swings won't save you.`,
+};
+function localPre(f, narr) {
+  const ps = f.players, lines = [], used = new Set(), say = (who, t) => { if (!used.has(who) && lines.length < 4) { used.add(who); lines.push(t); } };
+  const payer = ps.filter(p => p.money_all_time < 0).sort((a, b) => a.money_all_time - b.money_all_time)[0];
+  if (payer) say(payer.name, `${payer.name} is down ${Math.round(-payer.money_all_time)} bucks all time. Thanks for the donations, ${payer.name}.`);
+  const champ = ps.filter(p => p.lowest_score_in_group).sort((a, b) => b.lowest_score_in_group - a.lowest_score_in_group)[0];
+  if (champ) say(champ.name, `${champ.name} has had the low round ${champ.lowest_score_in_group} time${champ.lowest_score_in_group > 1 ? 's' : ''} and has mentioned it every single day since.`);
+  ps.filter(p => p.nemesis_hole_today).forEach(p => say(p.name, `${p.name}, hole ${p.nemesis_hole_today.hole} is waiting for you. It owns your ass.`));
+  ps.filter(p => /worse/.test(p.trend || '')).forEach(p => say(p.name, `${p.name}'s game is getting worse every round. Somebody stage an intervention.`));
+  ps.filter(p => p.worst_hole_ever).forEach(p => say(p.name, `Remember ${p.name}'s ${p.worst_hole_ever.score} on a par ${p.worst_hole_ever.par}? We do. We always will.`));
+  ps.filter(p => p.average_18).forEach(p => say(p.name, `${p.name} averages ${Math.round(p.average_18)}. Today, sadly, will be no different.`));
+  ps.forEach(p => say(p.name, p.note ? `And ${p.name} is new. Welcome, sucker.` : `${p.name}, you're here too. Try not to embarrass yourself. Again.`));
+  return [(PRE_OPEN[narr] || PRE_OPEN.commentator)(f.rounds_together + 1), ...lines].join(' ');
+}
+// Called when a round starts. Only if these players have history together; runs in the background.
+function preLeft(r) {
+  if (!r || !roastOn() || !canEdit() || r.pre || RC.busy[preKey(r)] || r.players.length < 2) return;
+  const f = preFacts(r); if (f) makePreRoast(r, f);
+}
+async function makePreRoast(r, f) {
+  const key = preKey(r), narr = r.hn || (r.hn = pickNarrator());
+  RC.busy[key] = narr; holeBarRefresh();
+  let rec = null;
+  if (S.sync.url && S.sync.admin && navigator.onLine !== false) {
+    try {
+      const j = await sheetApi(S.sync.url, S.sync.key, { action: 'recap', kind: 'pre', admin: S.sync.admin, id: key, narrator: narr, voice: holeMode() !== 'phone', facts: f }, 90000);
+      rec = { text: j.text, narrator: j.narrator, ai: true, audio: !!j.audio };
+      if (j.audio) await cacheAudio(key, j.audio);
+    } catch (e) { /* the joke book covers it */ }
+  }
+  if (!rec) rec = { text: localPre(f, narr), narrator: narr, ai: false, audio: false };
+  delete RC.busy[key];
+  const live = S.round && S.round.id === r.id ? S.round : null; if (!live) return;
+  live.pre = rec; save('round'); holeBarRefresh();
+}
+function preBar(r) {
+  const key = preKey(r);
+  if (RC.busy[key]) return `<div class="hrbar wait"><span class="spin"></span>Pre-round roast coming…</div>`;
+  if (!r.pre) return '';
+  const lab = RC.loading === key ? 'Loading…' : RC.playing === key ? '■ Stop' : '▶ Play pre-round roast';
+  return `<button class="hrbar" data-a="pplay" aria-pressed="${RC.playing === key}">${lab}<span class="xtag">Explicit</span></button>`;
+}
+
 const recapActs = {
+  pplay: () => { const r = S.round; if (r && r.pre) playClip(preKey(r), r.pre, () => cachedBlob(preKey(r))); },
   hplay: b => { const r = S.round, i = +b.dataset.i, rec = r && r.hr && r.hr[i]; if (rec) playClip(holeKey(r, i), rec, () => cachedBlob(holeKey(r, i))); },
   rplay: b => { const r = S.rounds.find(x => x.id === b.dataset.id); if (r && r.recap) playRecap(r); },
   rshare: b => { const r = S.rounds.find(x => x.id === b.dataset.id); if (r && r.recap) shareRecap(r); },

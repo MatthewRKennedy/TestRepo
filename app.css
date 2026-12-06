@@ -151,8 +151,8 @@ table.skt tr.tot td{font-weight:700;background:var(--soft)}
 .val.bg{color:var(--over);border-color:var(--over);border-width:2px}
 .val.db{color:#fff;background:var(--over);border-color:var(--over)}
 
-.strip{display:flex;gap:3px;margin:6px 0 16px;padding-top:3px}
-.strip button{flex:1;height:22px;border:0;border-radius:4px;background:var(--line);font:600 11px var(--num);color:var(--mute);cursor:pointer;padding:0}
+.strip{display:grid;grid-template-columns:repeat(9,1fr);gap:5px;margin:6px 0 16px;padding-top:3px}
+.strip button{min-width:0;height:36px;border:0;border-radius:4px;background:var(--line);font:600 13px var(--num);color:var(--mute);cursor:pointer;padding:0}
 .strip button.done{background:var(--turf2);color:#fff}
 .strip button.cur{outline:2px solid var(--flag);outline-offset:1px}
 
@@ -232,7 +232,7 @@ table.grid{border-collapse:collapse;width:100%;font-size:15px}
 .tip .th{color:var(--mute);font-size:12px;margin-bottom:4px}
 .tip div{display:flex;align-items:center;gap:2px;white-space:nowrap}
 details{margin:12px 0}details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
-.linkbtn{background:none;border:0;padding:0;color:inherit;text-decoration:underline;cursor:pointer;font-size:inherit}
+.linkbtn{background:none;border:0;padding:10px 4px;margin:-10px -4px;color:inherit;text-decoration:underline;cursor:pointer;font-size:inherit}
 .steps{padding-left:22px}.steps li{margin-bottom:10px}
 .steps .btn{min-height:40px;padding:6px 12px;font-size:15px;margin-top:4px}
 code{font-size:14px;background:var(--soft);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}

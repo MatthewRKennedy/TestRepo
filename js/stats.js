@@ -102,7 +102,7 @@ function courseView(id) {
   const c = S.courses[id], name = rs[0].courseName, pl = {}, holes = {};
   rs.forEach(r => r.players.forEach((p, pi) => {
     const k = pkey(p.name), t = totals(r, pi), o = pl[k] = pl[k] || { name: p.name, key: k, n: 0, s: [], net: [] };
-    o.n++; if (r.holes.length === 18 && t.thru === 18) { o.s.push(t.g); if (hasNet(p)) o.net.push(t.net); }
+    o.n++; if (r.holes.length === 18 && t.thru === 18) { o.s.push(t.g); if (hasNet(p)) o.net.push(hcpNet(r, pi, t)); }
     r.holes.forEach((h, i) => { const v = r.s[pi][i]; if (v == null) return; const x = holes[h.n] = holes[h.n] || { n: h.n, par: h.par, v: [] }; x.v.push(v); });
   }));
   const hl = Object.values(holes).sort((a, b) => a.n - b.n).map(h => Object.assign(h, { a: avg(h.v), d: avg(h.v) - h.par, b: h.v.filter(v => v < h.par).length / h.v.length }));
@@ -199,8 +199,9 @@ async function renamePlayer(oldKey, name) {
   name = name.trim(); const nk = pkey(name), old = S.roster.find(p => p.key === oldKey);
   if (!nk || !old) return;
   if (nk === oldKey && name === old.name) return;
-  const into = S.roster.find(p => p.key === nk && p !== old && !p.removed);
-  if (into && !await ask(`Merge ${old.name} into ${into.name}? All of ${old.name}'s rounds will count as ${into.name}'s.`, 'Merge')) return;
+  const into = S.roster.find(p => p.key === nk && p !== old);
+  if (into && into.removed) Object.assign(into, { removed: false, name }); // an old, removed player of that name comes back
+  else if (into && !await ask(`Merge ${old.name} into ${into.name}? All of ${old.name}'s rounds will count as ${into.name}'s.`, 'Merge')) return;
   const now = Date.now();
   S.rounds.forEach(r => { let hit = false; r.players.forEach(p => { if (pkey(p.name) === oldKey) { p.name = into ? into.name : name; hit = true; } }); if (hit) { r.updated = now; if (!S.outbox.includes(r.id)) S.outbox.push(r.id); } });
   if (S.round) S.round.players.forEach(p => { if (pkey(p.name) === oldKey) p.name = into ? into.name : name; });

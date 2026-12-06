@@ -49,10 +49,13 @@ function handle_(req) {
   if (req.badJson) return { ok: false, error: 'bad request' };
   let admin = false;
   if (req.admin) {
-    const cache = CacheService.getScriptCache(), fails = Number(cache.get('adminFails')) || 0;
+    // guesses from someone who knows the group passphrase count separately from strangers',
+    // so a stranger hammering the URL can't lock the group's own admin out
+    const bucket = String(req.key) === viewKey ? 'adminFailsGroup' : 'adminFailsOther';
+    const cache = CacheService.getScriptCache(), fails = Number(cache.get(bucket)) || 0;
     if (fails >= 10) return { ok: false, code: 'locked', error: 'too many wrong admin passwords; try again in 15 minutes' };
     if (!adminHash) return { ok: false, code: 'badadmin', error: 'set ADMIN_PASSWORD in the script, then deploy again' };
-    if (hash_(String(req.admin)) !== adminHash) { cache.put('adminFails', String(fails + 1), 900); return { ok: false, code: 'badadmin', error: 'wrong admin password' }; }
+    if (hash_(String(req.admin)) !== adminHash) { cache.put(bucket, String(fails + 1), 900); return { ok: false, code: 'badadmin', error: 'wrong admin password' }; }
     admin = true;
   } else if (String(req.key) !== viewKey) return { ok: false, code: 'badkey', error: 'wrong group passphrase' };
   // the roast: listening is for everyone, making one or saving keys is admin-only
@@ -61,14 +64,14 @@ function handle_(req) {
     if (!admin) return { ok: false, code: 'viewonly', error: 'this phone is view-only; sign in as admin to make changes' };
     return req.action === 'recap' ? makeRecap_(req) : setKeys_(props, req);
   }
-  const writes = ['rounds', 'courses', 'players', 'deletes'].some(function (k) { return (req[k] || []).length; }) || req.newAdmin || req.newKey;
+  const writes = ['rounds', 'courses', 'players', 'deletes'].some(function (k) { return (req[k] || []).length; }) || req.newAdmin !== undefined || req.newKey !== undefined;
   if (writes && !admin) return { ok: false, code: 'viewonly', error: 'this phone is view-only; sign in as admin to make changes' };
   if (req.newAdmin !== undefined) {
-    if (String(req.newAdmin).length < 4) return { ok: false, error: 'the admin password needs at least 4 characters' };
+    if (typeof req.newAdmin !== 'string' || req.newAdmin.length < 4) return { ok: false, error: 'the admin password needs at least 4 characters' };
     props.setProperty('adminHash', hash_(String(req.newAdmin)));
   }
   if (req.newKey !== undefined) {
-    if (String(req.newKey).trim().length < 4) return { ok: false, error: 'the group passphrase needs at least 4 characters' };
+    if (typeof req.newKey !== 'string' || req.newKey.trim().length < 4) return { ok: false, error: 'the group passphrase needs at least 4 characters' };
     props.setProperty('viewKey', String(req.newKey).trim());
   }
   const lock = LockService.getScriptLock();
@@ -85,7 +88,7 @@ function handle_(req) {
     (req.deletes || []).forEach(function (id) { removeRows_(data, 0, id); removeRows_(scores, idCol, id); if (recaps) removeRows_(recaps, 0, id); });
     (req.rounds || []).forEach(function (r) {
       if (!r || !r.id || typeof r.json !== 'string' || r.json.length > 49000) return;
-      upsert_(data, r.id, [String(r.id), Number(r.updated) || 0, r.json], false);
+      if (!upsert_(data, r.id, [String(r.id), Number(r.updated) || 0, r.json], true)) return;
       removeRows_(scores, idCol, r.id);
       (r.rows || []).forEach(function (row) {
         const out = SCORE_HEADERS.map(function (_, i) { const v = row[i]; return v === null || v === undefined ? '' : v; });
@@ -125,21 +128,20 @@ function tab_(ss, name, headers, hide) {
   return sh;
 }
 function body_(sh) { return sh.getLastRow() < 2 ? [] : sh.getDataRange().getValues().slice(1); }
-function findRow_(sh, col, id) {
-  const v = body_(sh);
-  for (let i = 0; i < v.length; i++) if (String(v[i][col]) === String(id)) return i + 2;
-  return 0;
-}
+function ids_(sh, col) { const n = sh.getLastRow() - 1; return n < 1 ? [] : sh.getRange(2, col + 1, n, 1).getValues().map(function (v) { return String(v[0]); }); }
+function findRow_(sh, col, id) { const i = ids_(sh, col).indexOf(String(id)); return i < 0 ? 0 : i + 2; }
 // Insert or replace a row keyed by column A. With onlyIfNewer, keep the stored row when it is newer.
+// Returns true if the row was written.
 function upsert_(sh, id, row, onlyIfNewer) {
   const r = findRow_(sh, 0, id);
-  if (!r) { sh.appendRow(row); return; }
-  if (onlyIfNewer && Number(sh.getRange(r, 2, 1, 1).getValues()[0][0]) > Number(row[1])) return;
+  if (!r) { sh.appendRow(row); return true; }
+  if (onlyIfNewer && Number(sh.getRange(r, 2, 1, 1).getValues()[0][0]) > Number(row[1])) return false;
   sh.getRange(r, 1, 1, row.length).setValues([row]);
+  return true;
 }
 function removeRows_(sh, col, id) {
-  const v = body_(sh);
-  for (let i = v.length - 1; i >= 0; i--) if (String(v[i][col]) === String(id)) sh.deleteRow(i + 2);
+  const v = ids_(sh, col);
+  for (let i = v.length - 1; i >= 0; i--) if (v[i] === String(id)) sh.deleteRow(i + 2);
 }
 
 /* ---------- round roast ---------- */
@@ -168,6 +170,15 @@ const HOLE_RULES = [
   '- 20 to 30 words, never more than 35. A text-to-speech voice reads it, so write plain spoken English: no stage directions or emoji. Say money like "twelve bucks".'
 ].join('\n');
 
+const PRE_RULES = [
+  'You write the roast that plays before the round starts, for a group of golf buddies who have played together before. It is read aloud in about 20 seconds as they head to the first tee. They asked for it uncensored, so:',
+  '- Swear freely. Be crude and savage. Religious jokes are fine (praying for a miracle on the first tee, and so on).',
+  '- Use their shared history: who always loses money, who has never broken some number, the hole that owns someone, who won last time and will not shut up about it, whose game is getting worse. Make predictions for today. Name every player.',
+  '- Aim everything at these guys and their golf. No slurs, and no jokes that attack people for race, ethnicity, nationality, sexuality, gender or disability.',
+  '- Stay in character as the narrator.',
+  '- 45 to 60 words, never more than 65. A text-to-speech voice reads it, so write plain spoken English: no stage directions or emoji. Say money like "twelve bucks".'
+].join('\n');
+
 function keyStatus_(props) { return { claude: !!props.getProperty('ANTHROPIC_API_KEY'), voice: !!props.getProperty('ELEVENLABS_API_KEY') }; }
 function setKeys_(props, req) {
   [['anthropicKey', 'ANTHROPIC_API_KEY'], ['elevenKey', 'ELEVENLABS_API_KEY']].forEach(function (k) {
@@ -186,15 +197,18 @@ function makeRecap_(req) {
   const facts = JSON.stringify(req.facts || {});
   if (facts.length > 30000 || !req.id) return { ok: false, error: 'bad round' };
   const narrId = NARRATORS[req.narrator] ? req.narrator : 'commentator', narr = NARRATORS[narrId];
-  const hole = req.kind === 'hole'; // a 10-second roast of one hole: not stored, voiced only if asked
+  const kind = req.kind === 'hole' || req.kind === 'pre' ? req.kind : 'round';
+  const hole = kind !== 'round'; // hole and pre-round roasts are short, not stored, voiced only if asked
   const voiceKey = req.voice === false ? '' : props.getProperty('ELEVENLABS_API_KEY'), model = props.getProperty('ELEVENLABS_MODEL') || 'eleven_v3';
   const tags = voiceKey && model === 'eleven_v3'
-    ? '- You may use ' + (hole ? 'one audio tag' : 'up to three audio tags') + ' in square brackets to steer the delivery, such as [laughs], [sighs], [whispers], [clears throat] or [shouting].'
+    ? '- You may use ' + (kind === 'hole' ? 'one audio tag' : 'up to three audio tags') + ' in square brackets to steer the delivery, such as [laughs], [sighs], [whispers], [clears throat] or [shouting].'
     : '- No square-bracket tags or sound effects.';
-  const text = writeRoast_(claudeKey, (hole ? HOLE_RULES : ROAST_RULES) + '\n' + tags + '\nReply with only the words to be spoken.',
-    'Narrator: ' + narr.persona + '\n\nThe ' + (hole ? 'hole' : 'round') + ', as JSON:\n' + facts + '\n\nWrite the roast.');
+  const rules = { hole: HOLE_RULES, pre: PRE_RULES, round: ROAST_RULES }[kind];
+  const what = { hole: 'The hole', pre: 'Their history together, and today\'s lineup', round: 'The round' }[kind];
+  const text = writeRoast_(claudeKey, rules + '\n' + tags + '\nReply with only the words to be spoken.',
+    'Narrator: ' + narr.persona + '\n\n' + what + ', as JSON:\n' + facts + '\n\nWrite the roast.');
   if (text.error) return { ok: false, code: text.code || 'claude', error: text.error };
-  const out = { ok: true, kind: hole ? 'hole' : 'round', narrator: narrId, text: text.text, audio: '', mime: '' };
+  const out = { ok: true, kind: kind, narrator: narrId, text: text.text, audio: '', mime: '' };
   if (voiceKey) {
     const a = speak_(voiceKey, props, narrId, text.text, model);
     if (a.b64) { out.audio = a.b64; out.mime = 'audio/mpeg'; if (!hole) storeAudio_(String(req.id), narrId, text.text, a.b64); }
@@ -274,7 +288,8 @@ function storeAudio_(id, narrId, text, b64) {
 function recapAudio_(id) {
   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Recaps');
   if (!sh || !id) return { ok: false, code: 'noaudio', error: 'no audio for this round' };
-  const v = body_(sh).filter(function (r) { return String(r[0]) === String(id); })[0];
-  if (!v) return { ok: false, code: 'noaudio', error: 'no audio for this round' };
+  const row = findRow_(sh, 0, id);
+  if (!row) return { ok: false, code: 'noaudio', error: 'no audio for this round' };
+  const v = sh.getRange(row, 1, 1, sh.getLastColumn()).getValues()[0].map(function (c) { return c === null ? '' : c; });
   return { ok: true, narrator: v[2], text: v[3], audio: v.slice(4).join(''), mime: 'audio/mpeg' };
 }

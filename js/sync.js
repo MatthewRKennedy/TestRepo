@@ -22,9 +22,10 @@ function sheetRows(r) {
   const SK = skinsOn(r) ? skinsCalc(r) : null;
   return r.players.map((p, pi) => {
     const t = totals(r, pi), st = statTotals(r, pi), d = differential(r, pi), hs = [];
-    for (let k = 0; k < 18; k++) hs.push(r.s[pi][k] ?? '');
+    for (let k = 0; k < 18; k++) hs.push('');
+    r.holes.forEach((h, i) => { const k = h.n >= 1 && h.n <= 18 ? h.n - 1 : i; if (k < 18 && r.s[pi][i] != null) hs[k] = r.s[pi][i]; }); // back nine lands under H10-H18
     return [r.date, r.courseName, teeName(r.tee), r.holes.length, p.name, t.thru ? t.g : '', t.thru ? t.toPar : '', hasHcp(p) ? parseFloat(p.hcp) : '',
-      hasStrokes(p) ? parseFloat(p.strokes) : '', hasNet(p) && t.thru ? t.net : '', d ?? '', SK ? SK.total[pi] : '', SK && SK.money ? SK.money[pi] : '',
+      hasStrokes(p) ? parseFloat(p.strokes) : '', hasNet(p) && t.thru ? hcpNet(r, pi, t) : '', d ?? '', SK ? SK.total[pi] : '', SK && SK.money ? SK.money[pi] : '',
       r.stats && st.pHoles ? st.putts : '', r.stats && st.firN ? `${st.fir} of ${st.firN}` : '', r.stats && st.girN ? `${st.gir} of ${st.girN}` : '', ...hs, r.id];
   });
 }
@@ -45,7 +46,9 @@ function syncNow(force) {
       const j = await sheetApi(S.sync.url, S.sync.key, { action: 'sync', admin: admin || undefined, rounds, courses, players, deletes: sentD });
       if (admin && j.viewKey) S.sync.key = j.viewKey;
       if (j.recapKeys) S.sync.recapKeys = j.recapKeys;
-      S.outbox = S.outbox.filter(id => !sentR.includes(id)); S.delbox = S.delbox.filter(id => !sentD.includes(id));
+      // a round changed while this upload was on its way stays queued for the next one
+      S.outbox = S.outbox.filter(id => { const x = rounds.find(q => q.id === id); if (!x) return !sentR.includes(id); const now = S.rounds.find(q => q.id === id); return !!now && (now.updated || 0) !== x.updated; });
+      S.delbox = S.delbox.filter(id => !sentD.includes(id));
       courses.forEach(x => { S.courses[x.id].pushed = x.updated; });
       players.forEach(x => { const p = S.roster.find(q => q.key === x.key); if (p) p.pushed = x.updated; });
       mergeRemote(j);
@@ -73,7 +76,7 @@ function mergeRemote(j) {
     const i = S.rounds.findIndex(q => String(q.id) === id);
     if (i < 0) S.rounds.push(Object.assign(r, { synced: true }));
     else if ((r.updated || 0) >= (S.rounds[i].updated || 0)) S.rounds[i] = Object.assign(r, { synced: true });
-    else S.rounds[i].synced = true;
+    else { S.rounds[i].synced = true; if (S.sync.admin && !S.outbox.includes(S.rounds[i].id)) S.outbox.push(S.rounds[i].id); } // ours is newer: send it back up
   }
   for (const x of j.courses || []) {
     let rc; try { rc = JSON.parse(x.json); } catch (e) { continue; }

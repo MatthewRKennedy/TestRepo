@@ -105,6 +105,7 @@ function route() {
   const i = h.indexOf('-'), v = i < 0 ? h : h.slice(0, i), arg = i < 0 ? '' : decodeURIComponent(h.slice(i + 1));
   if (!canEdit() && (['find', 'setup'].includes(v) || (v === 'edit' && !S.round))) { toast(VIEW_ONLY); location.replace('#home'); return route(); }
   topinfo.textContent = S.round && v !== 'home' ? S.round.courseName : '';
+  if (S.updateReady && v === 'home') return location.reload();
   (views[v] || views.home)(arg);
   window.scrollTo(0, 0);
 }
@@ -325,14 +326,20 @@ function playerRows(ps, f) {
 }
 function strokesTools(ps) {
   const typed = ps.some(p => p.sauto === false);
-  return `<p class="mute small" style="margin:8px 0 6px"><b>Strokes</b> are what count for net and skins. They're filled in from the handicaps, with everyone playing off the lowest: a 7 against a 5 gets 2 strokes, on the holes with hole handicap 1 and 2. Type over any number to change it.</p>
+  return `<p class="mute small" style="margin:8px 0 6px"><b>Strokes</b> are what count for net and skins. They're filled in from the handicaps, with everyone playing off the lowest: a 7 against a 5 gets 2 strokes, on the holes with hole handicap 1 and 2 (half as many over 9 holes). Type over any number to change it.</p>
 ${typed ? '<div class="row"><button class="btn ghost" data-a="lowman">Reset strokes from handicaps</button></div>' : ''}`;
 }
 // Everyone plays off the lowest handicap in the group. Boxes the user typed over (sauto === false) are left alone.
+// Over 9 holes everyone gets half the strokes (handicaps are for 18).
 function autoStrokes(ps, all) {
   const hs = ps.filter(hasHcp).map(p => Math.round(parseFloat(p.hcp)));
-  const lo = hs.length ? Math.min(...hs) : 0;
-  ps.forEach(p => { if (all) p.sauto = true; if (p.sauto === false) return; p.strokes = hasHcp(p) ? String(Math.round(parseFloat(p.hcp)) - lo) : ''; });
+  const lo = hs.length ? Math.min(...hs) : 0, half = holesFor(ps) <= 9;
+  ps.forEach(p => { if (all) p.sauto = true; if (p.sauto === false) return; const d = Math.round(parseFloat(p.hcp)) - lo; p.strokes = hasHcp(p) ? String(half ? Math.round(d / 2) : d) : ''; });
+}
+function holesFor(ps) {
+  if (S.round && S.round.players === ps) return S.round.holes.length;
+  const su = S.setup, c = su && su.players === ps && S.courses[su.courseId];
+  return c ? spanIdx(c, su.span || spanOpts(c)[0].v).length : 18;
 }
 const lowMan = ps => autoStrokes(ps, true);
 function refreshStrokeBoxes(f, ps) { document.querySelectorAll(`[data-${f}="strokes"]`).forEach(el => { if (el !== document.activeElement) el.value = ps[+el.dataset.i].strokes ?? ''; }); }
@@ -459,7 +466,14 @@ async function finishRound() {
     if (!await ask('No scores entered. Discard this round?', 'Discard')) return;
     S.round = null; save('round'); return go('home');
   }
-  if (empty && !await ask(`${empty} hole${empty > 1 ? 's have' : ' has'} no score. Finish and save anyway?`, 'Save round')) return;
+  // holes where only some players have a score: skins can't be settled there
+  const gaps = r.holes.map((h, i) => ({ n: h.n, who: r.players.filter((_, pi) => r.s[pi][i] == null).map(p => p.name) }))
+    .filter((g, i) => g.who.length && g.who.length < r.players.length);
+  if (gaps.length) {
+    const list = gaps.slice(0, 3).map(g => `hole ${g.n} (${g.who.join(', ')})`).join(', ') + (gaps.length > 3 ? ` and ${gaps.length - 3} more` : '');
+    const why = skinsOn(r) ? (r.skins.carry ? ' Skins stop at the first of these holes, so nothing after it is paid out.' : ' Nobody wins the skin on those holes.') : '';
+    if (!await ask(`Missing scores: ${list}.${why} Save the round anyway?`, 'Save round')) { r.cur = r.holes.findIndex(h => h.n === gaps[0].n); save('round'); return go('hole'); }
+  } else if (empty && !await ask(`${empty} hole${empty > 1 ? 's have' : ' has'} no score. Finish and save anyway?`, 'Save round')) return;
   r.updated = Date.now(); delete r.reopened; S.rounds = S.rounds.filter(x => x.id !== r.id); S.rounds.unshift(r); sortRounds(); S.round = null;
   if (!S.outbox.includes(r.id)) S.outbox.push(r.id);
   save('rounds', 'round', 'outbox');
@@ -488,7 +502,7 @@ const acts = {
     prefill(S.setup);
     save('courses', 'setup'); go('edit');
   },
-  span: b => { S.setup.span = b.dataset.v; save('setup'); views.setup(); },
+  span: b => { S.setup.span = b.dataset.v; autoStrokes(S.setup.players); save('setup'); views.setup(); },
   tee: b => { S.setup.tee = b.dataset.v; prefill(S.setup); save('setup'); views.setup(); },
   stset: b => { S.setup.stats = b.dataset.v === '1'; save('setup'); views.setup(); },
   rostertog: b => {
@@ -533,6 +547,7 @@ const acts = {
     S.players = players.map(p => ({ name: p.name, hcp: p.hcp })); S.skinPrefs = su.skins; S.settings.stats = !!su.stats; save('skinPrefs', 'settings');
     players.forEach(p => rosterAdd(p.name)); GPS.offer = -1; GPS.dismissed = -1; c.used = Date.now(); S.setup = null;
     save('round', 'players', 'courses', 'setup'); go('hole');
+    preLeft(S.round);
   },
   set: b => bump(+b.dataset.p, 's', (v, par) => v ?? par),
   inc: b => bump(+b.dataset.p, 's', (v, par) => Math.min(15, (v ?? par) + 1)),
@@ -543,9 +558,9 @@ const acts = {
   prev: () => moveHole(-1), next: () => moveHole(1),
   skset: b => { S.setup.skins[b.dataset.k] = b.dataset.v === '1'; if (b.dataset.k !== 'on') S.skinsOpen = true; save('setup'); views.setup(); },
   async addsk(b) {
-    const r = S.round, pi = +b.dataset.p, t = await choose(`Extra skin for ${r.players[pi].name} on hole ${r.holes[r.cur].n}`, r.skins.types);
-    if (!t) return;
-    r.bx[pi][r.cur].push(t); save('round');
+    const r = S.round, pi = +b.dataset.p, i = r.cur, t = await choose(`Extra skin for ${r.players[pi].name} on hole ${r.holes[i].n}`, r.skins.types);
+    if (!t || S.round !== r) return;
+    r.bx[pi][i].push(t); r.updated = Date.now(); save('round');
     const y = window.scrollY; views.hole(); window.scrollTo(0, y); toast(`${t} skin for ${r.players[pi].name}`);
   },
   rmsk(b) {
@@ -646,7 +661,13 @@ const standalone = () => matchMedia('(display-mode: standalone)').matches || nav
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (!location.hash || location.hash === '#home') route(); });
 addEventListener('appinstalled', () => { installEvt = null; toast('Installed. Open Scorecard from your home screen.'); });
 acts.install = async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch (e) {} installEvt = null; route(); };
-if ('serviceWorker' in navigator && location.protocol === 'https:') addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  // a new version took over: reload when nobody is mid-hole (on the home screen, or the app is in the background)
+  let had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) S.updateReady = true; had = true; if (document.hidden) location.reload(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && S.updateReady) location.reload(); });
+}
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 Object.assign(views, statViews, syncViews);
 Object.assign(acts, statActs, syncActs, recapActs);

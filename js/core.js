@@ -121,6 +121,13 @@ function totals(r, pi, from = 0, to = r.holes.length) {
 const hasHcp = p => isFinite(parseFloat(p.hcp));
 const hasStrokes = p => p.strokes != null && String(p.strokes).trim() !== '' && isFinite(parseFloat(p.strokes));
 const hasNet = p => hasHcp(p) || hasStrokes(p);
+// Net against the player's own course handicap, for history and stats. The scorecard's net uses the group's strokes.
+function hcpNet(r, pi, t = totals(r, pi)) {
+  if (!hasHcp(r.players[pi])) return t.net;
+  const rc = recv(r, pi, true); let n = 0;
+  r.holes.forEach((_, i) => { const v = r.s[pi][i]; if (v != null) n += v - rc[i]; });
+  return n;
+}
 const skinsOn = r => !!(r.skins && r.skins.on && r.players.length > 1);
 const sk = n => n + ' skin' + (n === 1 ? '' : 's');
 function skinsCalc(r) {
@@ -219,6 +226,7 @@ function playerRecords(key) {
   for (const r of S.rounds) {
     const pi = r.players.findIndex(p => pkey(p.name) === key); if (pi < 0) continue;
     const t = totals(r, pi), full = t.thru === r.holes.length, st = statTotals(r, pi);
+    t.net = hcpNet(r, pi, t); t.netToPar = t.net - t.par;
     const SK = skinsOn(r) ? skinsCalc(r) : null;
     out.push({ r, pi, date: r.date, course: r.courseName, courseId: r.courseId, n: r.holes.length, full, t, st,
       diff: differential(r, pi), hcp: hasHcp(r.players[pi]) ? parseFloat(r.players[pi].hcp) : null, netOk: hasNet(r.players[pi]), skins: SK ? SK.total[pi] : null });
